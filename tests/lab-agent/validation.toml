@@ -22,3 +22,9 @@ endpoint = '\\.\pipe\synthaea-lab-validation'
 [resources]
 worker_threads = 0
 max_reconnect_backoff_ms = 60000
+
+# The lab runs at any hour, and the rig logs on to the guest to drive it: with the default
+# working hours that logon raises T1078 ("outside the working hours") in every run started in
+# the guest's evening, as on 2026-11-28 at 20:00.
+[detection]
+work_hours = [0, 24]
