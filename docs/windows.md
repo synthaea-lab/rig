@@ -40,11 +40,11 @@ its own scope and returns the exit code (`Invoke-CargoBuild` in `agent-build.ps1
 [scenario lifecycle](scenario-runs.md#one-scenario) with these differences:
 
 - **Catalog.** `scenarios-windows.conf` has four columns: `name`, `set`, `expect` and `note`.
-  The Windows scenarios have no `.yaml` sidecar yet, so `expect` carries what each script's
-  header says must fire, as comma-separated `technique:min_count:tolerance` triples. When a
-  scenario has a sidecar, the runner reads the sidecar and ignores `expect`. There are no
-  `root`, `needs`, `min_kernel`, `agent_flags`, `env`, `yara` or `settle` columns, so the
-  Windows runner never SKIPs and always settles for 3 s.
+  What a scenario must raise is in its `.yaml` sidecar, which the runner reads as the Linux one
+  does; `expect` carries it, as comma-separated `technique:min_count:tolerance` triples, only
+  for a scenario without a sidecar. There are no `root`, `needs`, `min_kernel`, `agent_flags`,
+  `env`, `yara` or `settle` columns, so the Windows runner never SKIPs and always settles for
+  3 s.
 - **Configuration.** Each scenario's agent gets its own `agent.toml`, written by
   `New-LabAgentConfig` from [`runner/lab-agent.toml.template`](../runner/lab-agent.toml.template):
   the control plane is a `.invalid` host, logs, state and certificates live under the
@@ -79,8 +79,7 @@ itself.
 The runner first ran end to end on 2026-11-28, on `win11` under libvirt: the agent built in
 the guest and the four default scenarios passed
 (rerun the same day on later agents after the stale-build fix below; the committed
-[`reports/2026-11-28-win11.md`](../reports/2026-11-28-win11.md) is the last of those, where
-Windows' own activity after a boot adds alerts: see [machine-matrix.md](machine-matrix.md)). `win10` and `winserver`
+[`reports/2026-11-28-win11.md`](../reports/2026-11-28-win11.md) is the last of those). `win10` and `winserver`
 have not been run. Its parts are also tested against fakes by `rig.py check`
 ([testing.md](testing.md)).
 
