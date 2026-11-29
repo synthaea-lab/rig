@@ -28,6 +28,10 @@
 #                     scenario script that exited RC, run nothing (`python rig.py check`
 #                     runs it on the fixtures in tests/judge/ and on every sidecar)
 #   --machine NAME    machine name for the report (default: the hostname)
+#   --report NAME     the report's file name, without .md (rig.py names it: the host's
+#                     local date, the machine, and -partial when scenarios were named);
+#                     default <UTC stamp>-<machine>, unique per run, so a run by hand never
+#                     replaces a report
 #   --scenarios DIR   scenarios directory (default: $SYNTHAEA_ROOT/scenarios/scenarios)
 #
 # Results per scenario:
@@ -61,6 +65,7 @@ FOLLOW_UPS=" RESPONSE-ESCALATE "
 SCEN_DIR=$ROOT/scenarios/scenarios
 MACHINE=$(hostname | sed 's/^synthaea-//')
 MODE=run
+REPORT_NAME=""
 NAMES=()
 
 while [ $# -gt 0 ]; do
@@ -71,6 +76,7 @@ while [ $# -gt 0 ]; do
     --catalog-rows) need_values "$1" CATALOG "${@:2:1}"; MODE=catalog-rows; CATALOG=$2; shift ;;
     --judge) need_values "$1" "SNAPSHOT SIDECAR RC" "${@:2:3}"; MODE=judge; SNAPSHOT=$2; SIDECAR=$3; SCRIPT_RC=$4; shift 3 ;;
     --machine) need_values "$1" NAME "${@:2:1}"; MACHINE=$2; shift ;;
+    --report) need_values "$1" NAME "${@:2:1}"; REPORT_NAME=$2; shift ;;
     --scenarios) need_values "$1" DIR "${@:2:1}"; SCEN_DIR=$2; shift ;;
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//;/^set -uo/d'; exit 0 ;;
     -*) die_usage "unknown option $1 (see --help)" ;;
@@ -237,6 +243,8 @@ fi
 for n in "${NAMES[@]}"; do catalog_lists "$n" || die_usage "unknown scenario '$n' (--list shows them)"; done
 
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+STARTED=$(date -u '+%F %H:%M')
+REPORT_NAME=${REPORT_NAME:-$STAMP-$MACHINE}
 RUN=$STATE/runs/$STAMP
 mkdir -p "$RUN" "$STATE/reports"
 KERNEL=$(uname -r)
@@ -413,8 +421,7 @@ TOTAL=$(( $(date +%s) - T0 ))
 # The guest's, not the host's: there is nothing for shellcheck to follow.
 # shellcheck source=/dev/null
 . /etc/os-release
-DATE=$(date -u +%F)
-REPORT=$STATE/reports/$DATE-$MACHINE.md
+REPORT=$STATE/reports/$REPORT_NAME.md
 info() { sed -n "s/^$1=//p" "$STATE/build-info"; }
 fmt_time() { printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); }
 declare -A TALLY=()
@@ -431,7 +438,7 @@ distro="${PRETTY_NAME:-?}"
 cell() { local s=${1:-—}; s=${s//|/\\|}; printf '%s' "$s"; }
 
 {
-  echo "# Lab run: $MACHINE, $DATE"
+  echo "# Lab run: $REPORT_NAME"
   echo
   echo "| | |"
   echo "| --- | --- |"
@@ -441,7 +448,7 @@ cell() { local s=${1:-—}; s=${s//|/\\|}; printf '%s' "$s"; }
   echo "| Sources at build | $(cell "$(info source)") |"
   echo "| Sources at run | $(cell "${SYNTHAEA_SOURCE:-unknown}") |"
   echo "| eBPF verifier | $PROG_OK programs accepted; $CHECK_BAD status check(s) not OK |"
-  echo "| Run | $(date -u +%H:%M) UTC, ${#NAMES[@]} scenarios in $(fmt_time "$TOTAL"), one standalone agent per scenario, content = \`rules/\` |"
+  echo "| Run | started $STARTED UTC, ${#NAMES[@]} scenarios in $(fmt_time "$TOTAL"), one standalone agent per scenario, content = \`rules/\` |"
   echo
   echo "**$summary**"
   echo

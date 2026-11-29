@@ -3,7 +3,7 @@
   INSIDE the guest after agent-build.ps1 (`python rig.py run <machine>` does both ends).
 
     powershell -ExecutionPolicy Bypass -File C:\synthaea\rig\runner\run-scenarios.ps1 `
-        -Machine win11 [-Source "..."] [scenario ...]
+        -Machine win11 [-Source "..."] [-Report <name>] [scenario ...]
 
   For each selected scenario (default: the `default` set of scenarios-windows.conf): start
   the agent standalone on the rules checkout with a lab config confined to the run
@@ -11,10 +11,13 @@
   them, stop the agent, and compare with the scenario's expectations (its .yaml sidecar
   when it has one, else the catalog's `expect` column). Writes a Markdown report and
   prints `REPORT: <path>`. Results: PASS, UNEXPECTED, FAIL, ERROR, SKIP, as on Linux.
+  -Report is the report's file name without .md, which rig.py gives as on Linux (the host's
+  local date, the machine, and -partial when scenarios were named); without it, the report
+  is named <UTC stamp>-<machine>, unique per run, so a run by hand never replaces one.
 
-  Needs an elevated session (WinRM gives the vagrant user one). ASCII only, Windows
-  PowerShell 5.1 compatible, strict mode (Latest) throughout, LabAgent.ps1 included. Not yet
-  run end to end on a lab VM.
+  Needs an elevated session: an administrator's WinRM session already is one, as the
+  vagrant user's is. ASCII only, Windows PowerShell 5.1 compatible, strict mode (Latest)
+  throughout, LabAgent.ps1 included.
 #>
 # Named parameters only: the scenario names that follow -Machine and -Source (as rig.py
 # passes them) go to $Names, never to $Root or $State by position.
@@ -22,6 +25,7 @@
 param(
   [string]$Machine = $env:COMPUTERNAME,
   [string]$Source = "unknown (set by rig.py)",
+  [string]$Report = "",
   [string]$Root = "C:\synthaea",
   [string]$State = "C:\synthaea-rig",
   [Parameter(ValueFromRemainingArguments = $true)][string[]]$Names = @()
@@ -84,7 +88,9 @@ if ($Names.Count -eq 0) { $Names = @($rows.Keys | Where-Object { $rows[$_].Set -
 foreach ($n in $Names) { if (-not $rows.Contains($n)) { throw "unknown scenario '$n' (see $catalog)" } }
 if (Get-Process -Name "agent" -ErrorAction SilentlyContinue) { throw "an agent.exe is already running; stop it first" }
 
-$stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddTHHmmssZ")
+$startedUtc = (Get-Date).ToUniversalTime()
+$stamp = $startedUtc.ToString("yyyyMMddTHHmmssZ")
+if (-not $Report) { $Report = "$stamp-$Machine" }
 $run = Join-Path $State "runs\$stamp"
 New-Item -ItemType Directory -Force -Path $run, (Join-Path $State "reports") | Out-Null
 
@@ -186,8 +192,7 @@ $total = [int]((Get-Date) - $t0).TotalSeconds
 
 # --- report ---------------------------------------------------------------------------
 $os = Get-CimInstance Win32_OperatingSystem
-$date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
-$report = Join-Path $State "reports\$date-$Machine.md"
+$reportPath = Join-Path $State "reports\$Report.md"
 $tally = ($results | Group-Object Status | ForEach-Object { "$($_.Name) $($_.Count)" }) -join " / "
 function Format-Cell {
   <# $Text as one Markdown table cell: pipes escaped, "-" when empty. #>
@@ -195,7 +200,7 @@ function Format-Cell {
   if ($Text) { $Text -replace '\|', '\|' } else { "-" }
 }
 $md = @()
-$md += "# Lab run: $Machine, $date"
+$md += "# Lab run: $Report"
 $md += ""
 $md += "| | |"
 $md += "| --- | --- |"
@@ -204,7 +209,7 @@ $md += "| OS build | $($os.Version) ($env:PROCESSOR_ARCHITECTURE) |"
 $md += "| Agent build | ``$agent``, $($info['profile']), ONNX Runtime $($info['ort']), built $($info['built_at']) in $($info['build_seconds'])s with $($info['rustc']) |"
 $md += "| Sources at build | $(Format-Cell $info['source']) |"
 $md += "| Sources at run | $(Format-Cell $Source) |"
-$md += "| Run | $($Names.Count) scenarios in ${total}s, one standalone agent per scenario, content = ``rules\`` |"
+$md += "| Run | started $($startedUtc.ToString('yyyy-MM-dd HH:mm')) UTC, $($Names.Count) scenarios in ${total}s, one standalone agent per scenario, content = ``rules\`` |"
 $md += ""
 $md += "**$tally**"
 $md += ""
@@ -229,9 +234,9 @@ foreach ($r in $results) {
 }
 $md += ""
 $md += "Raw material (agent.log, scenario.log, alerts, events per scenario): ``$run`` in the guest."
-$md | Set-Content -LiteralPath $report -Encoding UTF8
+$md | Set-Content -LiteralPath $reportPath -Encoding UTF8
 Write-Host ""
 Write-Host "== $tally in ${total}s"
-Write-Host "REPORT: $report"
+Write-Host "REPORT: $reportPath"
 if ($results | Where-Object { $_.Status -in @("FAIL", "ERROR") }) { exit 1 }
 exit 0

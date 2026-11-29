@@ -30,6 +30,7 @@ import tempfile
 import time
 import zipfile
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from tools.riglib import (
@@ -433,13 +434,26 @@ def build_command(name: str, guest: Guest, source: str, options: LinuxBuildOptio
                                           env={"SYNTHAEA_SOURCE": source}))
 
 
-def run_command(name: str, guest: Guest, source: str, scenarios: list[str]) -> list[str]:
-    """The vagrant arguments that run `scenarios` (default: the catalog's) in the guest;
-    `source` is source_info()."""
+PARTIAL_REPORT_SUFFIX = "-partial"
+
+
+def report_name(name: str, scenarios: list[str], day: date) -> str:
+    """The report's file name, without `.md`, for a run of `scenarios` in machine `name` on
+    the host's local `day`: `<day>-<name>` for the default set, `<day>-<name>-partial` for
+    named scenarios, so that a partial run never replaces the day's full report
+    (docs/reports.md, "Why it is built this way")."""
+    full = f"{day.isoformat()}-{name}"
+    return full + PARTIAL_REPORT_SUFFIX if scenarios else full
+
+
+def run_command(name: str, guest: Guest, source: str, report: str, scenarios: list[str]) -> list[str]:
+    """The vagrant arguments that run `scenarios` (default: the catalog's) in the guest and
+    write the report named `report` (report_name()); `source` is source_info()."""
     if guest.windows:
         return guest.shell(name, guest.invoke("runner/run-scenarios.ps1", Flag("-Machine"), name,
-                                              Flag("-Source"), source, *scenarios))
-    return guest.shell(name, guest.invoke("runner/run-scenarios.sh", Flag("--machine"), name, *scenarios,
+                                              Flag("-Source"), source, Flag("-Report"), report, *scenarios))
+    return guest.shell(name, guest.invoke("runner/run-scenarios.sh", Flag("--machine"), name,
+                                          Flag("--report"), report, *scenarios,
                                           env={"SYNTHAEA_SOURCE": source}))
 
 
@@ -470,7 +484,7 @@ def cmd_run(name: str, scenarios: list[str], dry_run: bool = False) -> int:
     target = machine(name)
     guest = Guest.of(target)
     need_siblings()
-    args = run_command(name, guest, source_info(), scenarios)
+    args = run_command(name, guest, source_info(), report_name(name, scenarios, date.today()), scenarios)
     if dry_run:
         print_dry_run(args)
         return 0
@@ -503,9 +517,15 @@ def fetch_report(name: str, guest: Guest, path: str) -> Path:
     return dest
 
 
+def machine_reports(name: str | None) -> list[Path]:
+    """The reports of machine `name` (of every machine when None), full and partial, newest first."""
+    patterns = [f"*-{name}.md", f"*-{name}{PARTIAL_REPORT_SUFFIX}.md"] if name else ["*-*.md"]
+    found = {path for pattern in patterns for path in REPORTS.glob(pattern)}
+    return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
 def cmd_report(name: str | None) -> None:
-    reports = sorted(REPORTS.glob(f"*-{name}.md" if name else "*-*.md"),
-                     key=lambda p: p.stat().st_mtime, reverse=True)
+    reports = machine_reports(name)
     if not reports:
         raise RigError("no report yet: python rig.py run <machine>")
     print(reports[0].read_text(encoding="utf-8"))

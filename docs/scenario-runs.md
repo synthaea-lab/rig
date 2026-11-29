@@ -196,6 +196,7 @@ bash /synthaea/rig/runner/run-scenarios.sh [options] [scenario ...]
 | `--catalog-rows FILE` | Print each row of a runner catalog as read, run nothing |
 | `--judge SNAPSHOT SIDECAR RC` | Print the verdict on an alert snapshot, run nothing |
 | `--machine NAME` | The machine name in the report (default: the hostname without `synthaea-`) |
+| `--report NAME` | The report's file name without `.md`, which `rig.py` gives ([reports.md](reports.md#names)); default `<UTC stamp>-<machine>`, unique per run |
 | `--scenarios DIR` | The scenarios directory (default: `$SYNTHAEA_ROOT/scenarios/scenarios`) |
 
 The read-only modes work on any host with bash, which is how `rig.py check` uses them. The
@@ -218,8 +219,8 @@ runs/20261108T183855Z/
     └── verdict                 the judge's five lines
 ```
 
-The report is written to `~/synthaea-rig/reports/<date>-<machine>.md` and its path printed as
-`REPORT: <path>`, which `rig.py` uses to fetch it ([reports.md](reports.md)).
+The report is written to `~/synthaea-rig/reports/<name>.md`, `<name>` being `--report`'s
+([reports.md](reports.md#names)), and its path printed as `REPORT: <path>`, which `rig.py` uses to fetch it ([reports.md](reports.md)).
 
 ## Adding a scenario
 

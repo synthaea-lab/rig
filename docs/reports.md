@@ -1,10 +1,43 @@
 # Reports
 
 Each run writes one Markdown report in the guest, and `rig.py run` copies it to
-[`reports/`](../reports/) on the host as `<date>-<machine>.md` (the UTC date of the run). A
-later run of the same machine on the same day replaces it. `python3 rig.py report [machine]`
-prints the newest. [`reports/2026-11-08-debian12.md`](../reports/2026-11-08-debian12.md) is a
+[`reports/`](../reports/) on the host. `python3 rig.py report [machine]` prints the newest,
+full or partial. [`reports/2026-11-08-debian12.md`](../reports/2026-11-08-debian12.md) is a
 complete example.
+
+## Names
+
+`rig.py run` names the report, the same way for both runners, and passes the name to the
+runner (`--report` to `run-scenarios.sh`, `-Report` to `run-scenarios.ps1`):
+
+| Run | Report |
+| --- | --- |
+| `rig.py run <machine>` (the default set) | `<date>-<machine>.md` |
+| `rig.py run <machine> <scenario> ...` (named scenarios) | `<date>-<machine>-partial.md` |
+
+`<date>` is the **host's local date** when `rig.py run` starts. A later run of the same kind,
+machine and day replaces its report: a full run the day's full report, a partial run the
+day's partial one. A partial run never replaces a full one. The report's title is its name,
+and its Run row gives the run's start in UTC, which is also the run directory's stamp.
+
+A runner started by hand, without a name, writes `<UTC stamp>-<machine>.md`, unique per run,
+and `rig.py` does not fetch it.
+
+### Why it is built this way
+
+- **A partial run gets its own name.** Rerunning one scenario to check a fix is routine; when
+  it shared the full run's name, it replaced the day's full-set report, which is the one cited
+  as evidence. Any named scenario makes a run partial, even one naming the whole default set,
+  so the rule is a fact of the command line, not a comparison with the catalog.
+- **The host's local date, not the guest's UTC date.** The operator works in one evening and
+  expects its runs under one date. On the evening of 2026-11-28, a Windows run started at
+  19:xx EST, after midnight UTC, landed in `2026-11-29-win11.md` while the same evening's Linux runs were
+  `2026-11-28-debian12.md`. UTC everywhere would keep that split for every operator west or
+  east of Greenwich; the host's local date is what the operator calls "today". The exact time
+  stays in the report, in UTC, so nothing is lost.
+- **`rig.py` computes the name once.** Both runners take it as a parameter instead of each
+  re-implementing the date and partial rules in bash and PowerShell, so the two cannot drift
+  apart and `tests/test_rig.py` pins the rule in one place.
 
 ## Layout
 
@@ -21,7 +54,7 @@ The Linux runner writes the report at the end of
 | Sources at build | The commit of each checkout when the agent was built | `build-info` |
 | Sources at run | The commit of each checkout when the scenarios ran | `SYNTHAEA_SOURCE` |
 | eBPF verifier | How many programs `agent status` accepted, how many status checks were not OK | `runs/<stamp>/status.txt` |
-| Run | Start time (UTC), scenario count and duration | The runner |
+| Run | Start date and time (UTC), scenario count and duration | The runner |
 
 Read the two Sources rows together: when they differ, the scenarios or rules changed after
 the agent was built, which is fine for content changes but means the binary may not match the
