@@ -14,6 +14,11 @@ it, renders it, and compares:
   differences that one renderer brings (the Linux report's ×, — and column title, a
   duration as 1m59s, the follow-up line, alert lines clipped at 220 characters).
 
+Every expectation comes from the report file at test time (its name, its scenarios, its
+tally, its durations), so a newly committed report with other scenarios is tested as it is.
+Either form of the title and Run row is read: before #51 (`# Lab run: <machine>, <date>`,
+no start date) and after it.
+
 The verdicts are not copied from the reports: the judge gives them from the rebuilt inputs,
 and the test fails when they differ from what the report says.
 """
@@ -30,7 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tools.judge import judge_scenario  # noqa: E402
-from tools.report import console_summary, render_report  # noqa: E402
+from tools.report import console_summary, duration, render_report  # noqa: E402
 from tools.run_results import RAN, SKIPPED, CollectedRun, CollectedScenario  # noqa: E402
 
 REPORTS = Path(__file__).resolve().parent.parent / "reports"
@@ -146,6 +151,37 @@ def agent_warning_lines(report: str) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def tally_line(report: str) -> str:
+    return next(line for line in sections(report)[""] if line.startswith("**")).strip("*")
+
+
+def run_row(text: str) -> re.Match[str]:
+    """The Run row's start (absent before #51, whose row gave only the time), scenario count,
+    duration (`4m24s` or `119s`) and content directory."""
+    found = re.fullmatch(r"(?:started (?P<started>\S+ \S+) UTC, |(?P<time>\d\d:\d\d) UTC, )?"
+                         r"(?P<count>\d+) scenarios in (?P<duration>(?:\d+m)?\d+s), .*content = `(?P<content>.+)`", text)
+    assert found, text
+    return found
+
+
+def seconds_of(text: str) -> int:
+    """`4m24s` or `119s` as seconds."""
+    minutes, _, seconds = text.removesuffix("s").rpartition("m")
+    return int(minutes or 0) * 60 + int(seconds)
+
+
+def run_start(report_path: Path, report: str) -> str:
+    """When the run started, `YYYY-MM-DD HH:MM` UTC: the Run row's, else the run directory's stamp."""
+    run = run_row(header_facts(report)["Run"])
+    if run["started"]:
+        return run["started"]
+    stamp = re.search(r"(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)\d\dZ", raw_material_dir(report))
+    if stamp:
+        year, month, day, hour, minute = stamp.groups()
+        return f"{year}-{month}-{day} {hour}:{minute}"
+    return f"{report_path.stem[:10]} {run['time']}"
+
+
 def rebuilt_linux_run() -> CollectedRun:
     report = LINUX_REPORT.read_text(encoding="utf-8")
     facts = header_facts(report)
@@ -154,19 +190,19 @@ def rebuilt_linux_run() -> CollectedRun:
     kernel = re.fullmatch(r"`(.+)` \((.+)\), LSMs `(.+)`, (.+)", facts["Kernel"])
     build = re.fullmatch(r"`(.+)`, (.+), ONNX Runtime (.+), offline=(.+), built (.+) in (\d+)m(\d+)s with (.+)",
                          facts["Agent build"])
-    run = re.fullmatch(r"(\d\d:\d\d) UTC, (\d+) scenarios in (\d+)m(\d+)s, .*", facts["Run"])
-    assert machine and kernel and build and run
+    run = run_row(facts["Run"])
+    assert machine and kernel and build
     agent_bin, profile, ort, offline, built_at, minutes, seconds, rustc = build.groups()
     return CollectedRun(
-        report="2026-11-28-debian12", machine=machine[1], hostname=machine[2], os=machine[3],
+        report=LINUX_REPORT.stem, machine=machine[1], hostname=machine[2], os=machine[3],
         runtime_pinned_from=machine[4],
         kernel=dict(zip(("release", "arch", "lsms", "libc"), kernel.groups(), strict=True)), os_build=None,
         build={"agent_bin": agent_bin, "source": facts["Sources at build"], "built_at": built_at,
                "build_seconds": str(int(minutes) * 60 + int(seconds)), "profile": profile, "ort": ort,
                "offline": offline, "rustc": rustc},
         sources_at_run=facts["Sources at run"], agent_status=agent_status_lines(report),
-        agent_warnings=agent_warning_lines(report), started=f"2026-11-28 {run[1]}",
-        seconds=int(run[3]) * 60 + int(run[4]), content="rules/", run_dir=raw_material_dir(report),
+        agent_warnings=agent_warning_lines(report), started=run_start(LINUX_REPORT, report),
+        seconds=seconds_of(run["duration"]), content=run["content"], run_dir=raw_material_dir(report),
         scenarios=rebuilt_scenarios(report, "×"))
 
 
@@ -175,20 +211,24 @@ def rebuilt_windows_run() -> CollectedRun:
     facts = header_facts(report)
     machine = re.fullmatch(r"`(.+?)` \((.+?)\), (.+)", facts["Machine"])
     os_build = re.fullmatch(r"(.+) \((.+)\)", facts["OS build"])
-    build = re.fullmatch(r"`(.+)`, (.+), ONNX Runtime (.+), built (.+) in (\d+)s with (.+)", facts["Agent build"])
-    run = re.fullmatch(r"(\d+) scenarios in (\d+)s, .*content = `(.+)`", facts["Run"])
-    stamp = re.search(r"(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)\d\dZ", raw_material_dir(report))
-    assert machine and os_build and build and run and stamp
-    agent_bin, profile, ort, built_at, build_seconds, rustc = build.groups()
-    year, month, day, hour, minute = stamp.groups()
+    build = re.fullmatch(r"`(.+)`, (.+), ONNX Runtime (.+), built (.+) in ((?:\d+m)?\d+s) with (.+)", facts["Agent build"])
+    run = run_row(facts["Run"])
+    assert machine and os_build and build
+    agent_bin, profile, ort, built_at, build_duration, rustc = build.groups()
     return CollectedRun(
-        report="2026-11-29-win11", machine=machine[1], hostname=machine[2], os=machine[3], runtime_pinned_from="",
+        report=WINDOWS_REPORT.stem, machine=machine[1], hostname=machine[2], os=machine[3], runtime_pinned_from="",
         kernel=None, os_build={"version": os_build[1], "arch": os_build[2]},
         build={"agent_bin": agent_bin, "source": facts["Sources at build"], "built_at": built_at,
-               "build_seconds": build_seconds, "profile": profile, "ort": ort, "rustc": rustc},
+               "build_seconds": str(seconds_of(build_duration)), "profile": profile, "ort": ort, "rustc": rustc},
         sources_at_run=facts["Sources at run"], agent_status=None, agent_warnings=None,
-        started=f"{year}-{month}-{day} {hour}:{minute}", seconds=int(run[2]), content=run[3],
+        started=run_start(WINDOWS_REPORT, report), seconds=seconds_of(run["duration"]), content=run["content"],
         run_dir=raw_material_dir(report), scenarios=rebuilt_scenarios(report, "x"))
+
+
+def run_row_text(run: CollectedRun) -> str:
+    """The Run row the renderer gives `run`, in its form since #51."""
+    return (f"started {run.started} UTC, {len(run.scenarios)} scenarios in {duration(run.seconds)}, "
+            f"one standalone agent per scenario, content = `{run.content}`")
 
 
 def rendered(run: CollectedRun) -> str:
@@ -198,22 +238,28 @@ def rendered(run: CollectedRun) -> str:
 class LinuxReport(unittest.TestCase):
     def test_reproduces_the_debian12_report_but_for_its_title_and_run_row(self) -> None:
         golden = LINUX_REPORT.read_text(encoding="utf-8")
-        golden = golden.replace("# Lab run: debian12, 2026-11-28\n", "# Lab run: 2026-11-28-debian12\n", 1)
-        golden = golden.replace("| Run | 22:37 UTC, ", "| Run | started 2026-11-28 22:37 UTC, ", 1)
-        self.assertEqual(rendered(rebuilt_linux_run()), golden)
+        lines = golden.splitlines(keepends=True)
+        lines[0] = f"# Lab run: {LINUX_REPORT.stem}\n"
+        run = rebuilt_linux_run()
+        lines = [f"| Run | {run_row_text(run)} |\n" if line.startswith("| Run | ") else line for line in lines]
+        self.assertEqual(rendered(run), "".join(lines))
 
     def test_a_judge_that_counted_otherwise_would_not_reproduce_it(self) -> None:
         run = rebuilt_linux_run()
-        beacon = next(scenario for scenario in run.scenarios if scenario.name == "beacon")
-        dropped = replace(beacon, alerts=beacon.alerts[1:])
-        run = replace(run, scenarios=tuple(dropped if scenario is beacon else scenario for scenario in run.scenarios))
-        self.assertIn("| `beacon` | FAIL |", rendered(run))
+        alerted = next(scenario for scenario in run.scenarios if scenario.outcome == RAN and scenario.alerts
+                       and judge_scenario(scenario).fired)
+        dropped = replace(alerted, alerts=())
+        run = replace(run, scenarios=tuple(dropped if scenario is alerted else scenario for scenario in run.scenarios))
+        self.assertIn(f"| `{alerted.name}` | FAIL |", rendered(run))
 
     def test_the_console_summary_names_what_did_not_pass(self) -> None:
         run = rebuilt_linux_run()
         verdicts = [judge_scenario(scenario) for scenario in run.scenarios]
-        self.assertEqual(console_summary(run, verdicts),
-                         ["   SKIP        timestomp-linux: kernel 6.1.0-17-amd64 < 6.3", "== PASS 21 · SKIP 1 in 4m24s"])
+        golden = LINUX_REPORT.read_text(encoding="utf-8")
+        not_passed = [f"   {result:<10}  {name.strip('`')}" for name, result, *_ in summary_rows(golden)[1:] if result != "PASS"]
+        summary = console_summary(run, verdicts)
+        self.assertEqual([line.split(":")[0] for line in summary[:-1]], not_passed)
+        self.assertEqual(summary[-1], f"== {tally_line(golden)} in {run_row(header_facts(golden)['Run'])['duration']}")
 
 
 class WindowsReport(unittest.TestCase):
@@ -222,13 +268,16 @@ class WindowsReport(unittest.TestCase):
         self.report = rendered(rebuilt_windows_run())
 
     def test_keeps_the_title_and_header_rows(self) -> None:
-        self.assertEqual(self.report.splitlines()[0], "# Lab run: 2026-11-29-win11")
+        self.assertEqual(self.report.splitlines()[0], f"# Lab run: {WINDOWS_REPORT.stem}")
         golden, new = header_facts(self.golden), header_facts(self.report)
         self.assertEqual(list(new), list(golden))
         for row in ("Machine", "OS build", "Sources at build", "Sources at run"):
             self.assertEqual(new[row], golden[row])
-        self.assertEqual(new["Agent build"], golden["Agent build"].replace(" in 3s ", " in 0m03s "))
-        self.assertEqual(new["Run"], "started 2026-11-29 00:05 UTC, " + golden["Run"].replace(" in 119s,", " in 1m59s,"))
+        self.assertEqual(new["Agent build"], re.sub(r" in ((?:\d+m)?\d+s) with ",
+                                                    lambda built: f" in {duration(seconds_of(built[1]))} with ",
+                                                    golden["Agent build"]))
+        self.assertEqual(new["Run"], run_row_text(rebuilt_windows_run()))
+        self.assertEqual(run_row(new["Run"])["count"], run_row(golden["Run"])["count"])
 
     def test_keeps_the_summary_rows_with_the_linux_glyphs_and_column_title(self) -> None:
         def as_linux(cell: str) -> str:
@@ -238,13 +287,13 @@ class WindowsReport(unittest.TestCase):
         self.assertEqual(golden[0], ["Scenario", "Result", "Expected", "Fired", "Unexpected", "Time"])
         self.assertEqual(new[0], ["Scenario", "Result", "Expected (sidecar)", "Fired", "Unexpected", "Time"])
         self.assertEqual(new[1:], [[as_linux(cell) for cell in row] for row in golden[1:]])
-        self.assertIn("\n**PASS 8**\n", self.report)
+        self.assertEqual(tally_line(self.report), tally_line(self.golden).replace(" / ", " · "))
 
     def test_keeps_the_sections_and_their_alerts_and_adds_the_follow_ups(self) -> None:
         golden, new = sections(self.golden), sections(self.report)
         self.assertEqual([heading for heading in new if heading], [heading for heading in golden if heading])
         scenario_sections = {heading: lines for heading, lines in golden.items() if heading.startswith("### ")}
-        self.assertEqual(len(scenario_sections), 8)
+        self.assertEqual(len(scenario_sections), len(summary_rows(self.golden)) - 1)
         for heading, lines in scenario_sections.items():
             with self.subTest(heading=heading):
                 alerts = code_block(lines)
