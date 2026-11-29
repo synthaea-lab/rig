@@ -6,16 +6,20 @@ quoting must not change what an ordinary build or run sends to a VM.
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import rig  # noqa: E402
 from rig import Flag, Guest, LinuxBuildOptions  # noqa: E402
 
+REPORT = "2026-11-28-debian12"
 SOURCE = "agent 1a2b3c4, rules 5d6e7f8+dirty, scenarios 9a0b1c2, rig 3d4e5f6"
 LINUX = Guest("linux")
 WINDOWS = Guest("windows")
@@ -43,22 +47,23 @@ class OrdinaryCommandsAreUnchanged(unittest.TestCase):
 
     def test_linux_run(self) -> None:
         self.assertEqual(
-            rig.run_command("debian12", LINUX, SOURCE, ["beacon", "lineage"]),
+            rig.run_command("debian12", LINUX, SOURCE, REPORT + "-partial", ["beacon", "lineage"]),
             ["ssh", "debian12", "--command",
              f"SYNTHAEA_SOURCE='{SOURCE}' bash /synthaea/rig/runner/run-scenarios.sh "
-             "--machine debian12 beacon lineage"])
+             f"--machine debian12 --report {REPORT}-partial beacon lineage"])
 
     def test_linux_run_default_scenarios(self) -> None:
         self.assertEqual(
-            rig.run_command("debian12", LINUX, SOURCE, [])[-1],
-            f"SYNTHAEA_SOURCE='{SOURCE}' bash /synthaea/rig/runner/run-scenarios.sh --machine debian12")
+            rig.run_command("debian12", LINUX, SOURCE, REPORT, [])[-1],
+            f"SYNTHAEA_SOURCE='{SOURCE}' bash /synthaea/rig/runner/run-scenarios.sh --machine debian12 --report {REPORT}")
 
     def test_windows_run(self) -> None:
         self.assertEqual(
-            rig.run_command("win11", WINDOWS, SOURCE, ["bits-job", "windows-container"]),
+            rig.run_command("win11", WINDOWS, SOURCE, "2026-11-28-win11-partial", ["bits-job", "windows-container"]),
             ["winrm", "win11", "--shell", "powershell", "--command",
              f"try {{ & C:\\synthaea\\rig\\runner\\run-scenarios.ps1 -Machine win11 -Source '{SOURCE}' "
-             "bits-job windows-container } catch { $_ | Out-String | Write-Output; exit 1 }"])
+             "-Report 2026-11-28-win11-partial bits-job windows-container }"
+             " catch { $_ | Out-String | Write-Output; exit 1 }"])
 
     def test_windows_unpack(self) -> None:
         self.assertEqual(
@@ -131,9 +136,6 @@ class NonAsciiLines(unittest.TestCase):
         self.assertEqual(rig.non_ascii_lines(b"Set-StrictMode -Version Latest\r\n"), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ChangedSourcesAreListedForTheGuest(unittest.TestCase):
     def test_a_first_upload_lists_every_file(self) -> None:
@@ -155,3 +157,40 @@ class ChangedSourcesAreListedForTheGuest(unittest.TestCase):
             broken.write_text("{not json", encoding="utf-8")
             self.assertEqual(rig.read_stamps(broken), {})
 
+
+class ReportNames(unittest.TestCase):
+    def test_a_run_of_the_default_set_is_the_days_full_report(self) -> None:
+        self.assertEqual(rig.report_name("debian12", [], date(2026, 11, 28)), "2026-11-28-debian12")
+
+    def test_a_run_of_named_scenarios_is_partial(self) -> None:
+        self.assertEqual(rig.report_name("win11", ["lsass-open"], date(2026, 11, 28)), "2026-11-28-win11-partial")
+
+
+class MachineReports(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="rig-reports-")
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name)
+        patcher = mock.patch.object(rig, "REPORTS", self.dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write(self, name: str, mtime: int) -> Path:
+        path = self.dir / name
+        path.write_text("# report\n", encoding="utf-8")
+        os.utime(path, (mtime, mtime))
+        return path
+
+    def test_lists_a_machines_full_and_partial_reports_newest_first(self) -> None:
+        full = self.write("2026-11-28-win11.md", 100)
+        partial = self.write("2026-11-28-win11-partial.md", 200)
+        self.write("2026-11-28-debian12.md", 300)
+        self.assertEqual(rig.machine_reports("win11"), [partial, full])
+
+    def test_without_a_machine_lists_every_report(self) -> None:
+        reports = [self.write("2026-11-28-win11.md", 100), self.write("2026-11-28-debian12-partial.md", 200)]
+        self.assertEqual(rig.machine_reports(None), reports[::-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

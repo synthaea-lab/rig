@@ -1,6 +1,6 @@
 # reports
 
-Scenario run reports, `<date>-<machine>.md`. The runner (`../runner/run-scenarios.sh`, or
+Scenario run reports, `<date>-<machine>.md` for a run of the default set and `<date>-<machine>-partial.md` for a run of named scenarios (the host's local date; see [docs/reports.md](../docs/reports.md)). The runner (`../runner/run-scenarios.sh`, or
 `run-scenarios.ps1` on Windows guests) writes them in the guest, `python3 rig.py run
 <machine>` copies them here, and `python3 rig.py report [machine]` prints the newest.
 

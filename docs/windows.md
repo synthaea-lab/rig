@@ -36,7 +36,10 @@ its own scope and returns the exit code (`Invoke-CargoBuild` in `agent-build.ps1
 ### The Windows runner
 
 `python rig.py run win11` runs `run-scenarios.ps1 -Machine win11 -Source <description>
-[scenario ...]` in an elevated WinRM session. It follows the Linux
+-Report <name> [scenario ...]` over WinRM as the box's administrator, the vagrant user.
+`rig.py` passes no `--elevated`: an administrator's WinRM session is already elevated.
+`-Report` is the report's name, as on Linux ([reports.md](reports.md#names)). It follows the
+Linux
 [scenario lifecycle](scenario-runs.md#one-scenario) with these differences:
 
 - **Catalog.** `scenarios-windows.conf` has four columns: `name`, `set`, `expect` and `note`.

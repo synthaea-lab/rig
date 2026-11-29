@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import date
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -141,6 +142,10 @@ class FetchReport(FakeVagrant):
             rig.fetch_report("debian12", rig.Guest("linux"), "/r.md")
 
 
+# 19:30 EST on 2026-11-28 is already 2026-11-29 in UTC: the report keeps the host's day.
+HOST_EVENING = date(2026, 11, 28)
+
+
 class RunCommand(FakeVagrant):
     """cmd_run end to end, with the sources sync stubbed out."""
 
@@ -150,7 +155,8 @@ class RunCommand(FakeVagrant):
         for patcher in (mock.patch.object(rig, "machine", return_value=target),
                         mock.patch.object(rig, "need_siblings"),
                         mock.patch.object(rig, "sync"),
-                        mock.patch.object(rig, "source_info", return_value="rig 1a2b3c4")):
+                        mock.patch.object(rig, "source_info", return_value="rig 1a2b3c4"),
+                        mock.patch.object(rig, "date", today=mock.Mock(return_value=HOST_EVENING))):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -161,7 +167,7 @@ class RunCommand(FakeVagrant):
             rc = rig.cmd_run("debian12", ["beacon"])
         self.assertEqual(rc, 1)
         self.assertEqual(self.args(), [
-            rig.run_command("debian12", rig.Guest("linux"), "rig 1a2b3c4", ["beacon"]),
+            rig.run_command("debian12", rig.Guest("linux"), "rig 1a2b3c4", "2026-11-28-debian12-partial", ["beacon"]),
             ["ssh", "debian12", "--command", "cat /home/vagrant/r/20261108-debian12.md"]])
         dest = self.dir / "reports" / "20261108-debian12.md"
         self.assertEqual(dest.read_text(encoding="utf-8"), "# report\n")
@@ -179,6 +185,16 @@ class RunCommand(FakeVagrant):
                     rig.cmd_run("debian12", [])
                 self.assertEqual(raised.exception.exit_code, exit_code)
                 self.assertEqual(len(self.calls()), 1)
+
+    def test_names_the_report_after_the_hosts_local_date_and_what_ran(self) -> None:
+        for scenarios, report in (([], "2026-11-28-debian12"), (["beacon"], "2026-11-28-debian12-partial")):
+            with self.subTest(scenarios=scenarios):
+                (self.dir / "calls.log").unlink(missing_ok=True)
+                self.reply(1, out="stopped\n", rc=2)
+                with redirect_stdout(StringIO()), self.assertRaises(rig.RigError):
+                    rig.cmd_run("debian12", scenarios)
+                [call] = self.args()
+                self.assertIn(f"--report {report}", call[-1])
 
 
 if __name__ == "__main__":

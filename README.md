@@ -159,8 +159,10 @@ Vagrant box and is tested on real hardware, outside the rig.
 
 ## Reports
 
-Each run writes `reports/<date>-<machine>.md`; a later run on the same day replaces it. A
-report records the machine (distribution, kernel, LSMs, C library), the agent build and the
+A run of the default set writes `reports/<date>-<machine>.md`, a run of named scenarios
+`reports/<date>-<machine>-partial.md`, so a partial run never replaces the day's full report;
+`<date>` is the host's local date, and a later run of the same kind on the same day replaces
+its report ([docs/reports.md](docs/reports.md#names)). A report records the machine (distribution, kernel, LSMs, C library), the agent build and the
 commit of every checkout at build and run time, the verifier summary, a table of every
 scenario with its expected detections, what fired and what fired unexpectedly, then the
 alerts and agent warnings per scenario. The raw logs, alerts and events stay in the guest
