@@ -127,23 +127,40 @@ class VagrantStream(FakeVagrant):
         self.assertEqual(out.getvalue(), "+ (vagrant/) vagrant ssh debian12\none\ntwo\n")
 
 
-class FetchReport(FakeVagrant):
-    def test_writes_the_guest_report_to_reports_with_lf(self) -> None:
-        self.reply(1, out="# report\r\nPASS\r\n")
-        dest = rig.fetch_report("win11", rig.Guest("windows"), "C:\\synthaea-rig\\reports\\20261108-win11.md")
-        self.assertEqual(dest, self.dir / "reports" / "20261108-win11.md")
-        self.assertEqual(dest.read_bytes(), b"# report\nPASS\n")
+class FetchResults(FakeVagrant):
+    def test_returns_the_guest_run_file(self) -> None:
+        self.reply(1, out='{"format": 1}\r\n')
+        text = rig.fetch_results("win11", rig.Guest("windows"), "C:\\synthaea-rig\\runs\\20261108T183855Z\\run.json")
+        self.assertEqual(text, '{"format": 1}\n')
         self.assertEqual(self.args(), [["winrm", "win11", "--shell", "powershell", "--command",
-                                        "Get-Content -Raw -Encoding UTF8 C:\\synthaea-rig\\reports\\20261108-win11.md"]])
+                                        "Get-Content -Raw -Encoding UTF8 C:\\synthaea-rig\\runs\\20261108T183855Z\\run.json"]])
 
     def test_a_failed_fetch_is_a_rig_error(self) -> None:
         self.reply(1, err="no such file\n", rc=1)
-        with self.assertRaisesRegex(rig.RigError, "could not fetch /r.md from debian12: no such file"):
-            rig.fetch_report("debian12", rig.Guest("linux"), "/r.md")
+        with self.assertRaisesRegex(rig.RigError, "could not fetch /run.json from debian12: no such file"):
+            rig.fetch_results("debian12", rig.Guest("linux"), "/run.json")
 
 
 # 19:30 EST on 2026-11-28 is already 2026-11-29 in UTC: the report keeps the host's day.
 HOST_EVENING = date(2026, 11, 28)
+
+
+def scenario(name: str, raised: list[str]) -> dict:
+    """A scenario that expects T1571 once and raised `raised`, as a runner records it."""
+    return {"name": name, "outcome": "ran", "skip_reason": "", "agent_log": f"/r/{name}/agent.log", "script_exit": 0,
+            "seconds": 9, "note": "", "sidecar": "expected_detections:\n  - technique: T1571\n",
+            "alerts": [json.dumps({"technique": technique, "message": "m"}) for technique in raised],
+            "script_failures": []}
+
+
+def run_file(report: str, *scenarios: dict) -> str:
+    """The run file a Linux runner writes for `scenarios`, for the report named `report`."""
+    return json.dumps({"format": 1, "report": report,
+                       "machine": "debian12", "hostname": "synthaea-debian12", "os": "Debian GNU/Linux 12 (bookworm)",
+                       "kernel": {"release": "6.1.0-17-amd64", "arch": "x86_64", "lsms": "apparmor", "libc": "glibc 2.36"},
+                       "build": {}, "sources_at_run": "rig 1a2b3c4", "agent_status": [], "agent_warnings": [],
+                       "started": "2026-11-28 22:37", "seconds": 9, "content": "rules/", "run_dir": "/r",
+                       "scenarios": list(scenarios)})
 
 
 class RunCommand(FakeVagrant):
@@ -160,28 +177,61 @@ class RunCommand(FakeVagrant):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_streams_the_runner_then_fetches_its_last_report(self) -> None:
-        self.reply(1, out="start\nREPORT: /old.md\nREPORT: /home/vagrant/r/20261108-debian12.md \nend\n", rc=1)
-        self.reply(2, out="# report\n")
+    def test_streams_the_runner_then_judges_its_last_run_file_into_reports(self) -> None:
+        self.reply(1, out="start\nRESULTS: /old.json\nRESULTS: /home/vagrant/synthaea-rig/runs/1/run.json \nend\n")
+        self.reply(2, out=run_file("2026-11-28-debian12-partial", scenario("beacon", ["T1571"])))
         with redirect_stdout(StringIO()) as out:
             rc = rig.cmd_run("debian12", ["beacon"])
-        self.assertEqual(rc, 1)
+        self.assertEqual(rc, 0)
         self.assertEqual(self.args(), [
             rig.run_command("debian12", rig.Guest("linux"), "rig 1a2b3c4", "2026-11-28-debian12-partial", ["beacon"]),
-            ["ssh", "debian12", "--command", "cat /home/vagrant/r/20261108-debian12.md"]])
-        dest = self.dir / "reports" / "20261108-debian12.md"
-        self.assertEqual(dest.read_text(encoding="utf-8"), "# report\n")
+            ["ssh", "debian12", "--command", "cat /home/vagrant/synthaea-rig/runs/1/run.json"]])
+        dest = self.dir / "reports" / "2026-11-28-debian12-partial.md"
+        report = dest.read_text(encoding="utf-8")
+        self.assertTrue(report.startswith("# Lab run: 2026-11-28-debian12-partial\n"), report)
+        self.assertIn("| `beacon` | PASS | T1571 ×1 | T1571 ×1 | — | 9s |", report)
         self.assertEqual(out.getvalue().splitlines()[1:], [
-            "start", "REPORT: /old.md", "REPORT: /home/vagrant/r/20261108-debian12.md ", "end",
-            f"report: {dest}"])
+            "start", "RESULTS: /old.json", "RESULTS: /home/vagrant/synthaea-rig/runs/1/run.json ", "end",
+            "== PASS 1 in 0m09s", f"report: {dest}"])
         rig.source_info.assert_called_once_with()
 
-    def test_no_report_line_is_a_rig_error_with_the_runners_code(self) -> None:
+    def test_a_scenario_that_fails_makes_the_run_exit_1_with_its_report_written(self) -> None:
+        self.reply(1, out="RESULTS: /r/run.json\n")
+        self.reply(2, out=run_file("2026-11-28-debian12", scenario("beacon", []), scenario("argv", ["T1571", "T9999"])))
+        with redirect_stdout(StringIO()) as out:
+            rc = rig.cmd_run("debian12", [])
+        self.assertEqual(rc, 1)
+        dest = self.dir / "reports" / "2026-11-28-debian12.md"
+        self.assertEqual(out.getvalue().splitlines()[-4:], [
+            "   FAIL        beacon: T1571 fired 0×, needs ≥1", "   UNEXPECTED  argv",
+            "== UNEXPECTED 1 · FAIL 1 in 0m09s", f"report: {dest}"])
+        self.assertIn("### `beacon`: FAIL\n\nT1571 fired 0×, needs ≥1\n", dest.read_text(encoding="utf-8"))
+
+    def test_unexpected_alone_does_not_fail_the_run(self) -> None:
+        self.reply(1, out="RESULTS: /r/run.json\n")
+        self.reply(2, out=run_file("2026-11-28-debian12", scenario("argv", ["T1571", "T9999"])))
+        with redirect_stdout(StringIO()):
+            self.assertEqual(rig.cmd_run("debian12", []), 0)
+
+    def test_a_runner_that_failed_after_its_run_file_keeps_its_code(self) -> None:
+        self.reply(1, out="RESULTS: /r/run.json\n", rc=2)
+        self.reply(2, out=run_file("2026-11-28-debian12", scenario("argv", ["T1571"])))
+        with redirect_stdout(StringIO()):
+            self.assertEqual(rig.cmd_run("debian12", []), 2)
+
+    def test_a_run_file_the_judge_cannot_read_is_an_error(self) -> None:
+        self.reply(1, out="RESULTS: /r/run.json\n")
+        self.reply(2, out='{"format": 99}')
+        unreadable = "debian12:/r/run.json: the run file has format 99"
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(rig.RigError, unreadable):
+            rig.cmd_run("debian12", [])
+
+    def test_no_results_line_is_a_rig_error_with_the_runners_code(self) -> None:
         for runner_rc, exit_code in ((2, 2), (1, 1), (0, 1)):
             with self.subTest(runner_rc=runner_rc):
                 (self.dir / "calls.log").unlink(missing_ok=True)
                 self.reply(1, out="stopped\n", rc=runner_rc)
-                with redirect_stdout(StringIO()), self.assertRaisesRegex(rig.RigError, "wrote no report") as raised:
+                with redirect_stdout(StringIO()), self.assertRaisesRegex(rig.RigError, "wrote no run file") as raised:
                     rig.cmd_run("debian12", [])
                 self.assertEqual(raised.exception.exit_code, exit_code)
                 self.assertEqual(len(self.calls()), 1)

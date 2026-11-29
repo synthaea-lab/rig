@@ -18,7 +18,7 @@ up machine:
 build machine *flags:
     {{python}} rig.py build {{machine}} {{flags}}
 
-# Run scenarios in a VM (default: every safe one) and copy the report to reports/.
+# Run scenarios in a VM (default: every safe one), judge them and write the report to reports/.
 run machine *scenarios:
     {{python}} rig.py run {{machine}} {{scenarios}}
 

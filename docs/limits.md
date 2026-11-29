@@ -4,14 +4,13 @@ What the rig does not do, or does only partly. Each item says what it means for 
 
 ## Coverage
 
-- **Validation evidence is thin.** Only the Debian 12 row has a committed report. Other rows
-  were validated before the current runner existed, or not at all
+- **Validation evidence is thin.** Only the Debian 12 and Windows 11 rows have committed
+  reports. Other rows were validated before the current runner existed, or not at all
   ([machine-matrix.md](machine-matrix.md#validation-status)). Re-run and commit a report before
   quoting a result for them.
-- **The Windows runner has not run end to end on a lab VM.** Its parsing, judging, agent
-  lifecycle and parameter binding are tested against fakes, but no Windows report exists yet.
-- **Windows scenarios have no sidecars.** Their expectations live in the runner's
-  `expect` column, copied from each script's header, so they can drift from the script.
+- **Two Windows scenarios have no sidecars.** The opt-in `bits-job` and `windows-container`
+  keep their expectations in the Windows catalog's `expect` column, copied from each script's
+  header, so they can drift from the script.
 - **No macOS guest.** No Vagrant box exists for macOS; the EndpointSecurity sensors are tested
   on real hardware, outside the rig.
 - **Rocky Linux 9 is replay-only.** It has no LLVM recent enough to build the probes, so an
@@ -31,8 +30,9 @@ What the rig does not do, or does only partly. Each item says what it means for 
 - **Expectations are counted by technique only.** The judge counts alerts whose `technique`
   field matches. It does not check which rule fired, the process, or the message. Two
   different rules raising the same technique are indistinguishable.
-- **The sidecar parser handles the documented shape only.** It is a line-based reader, not a
-  YAML parser: flow sequences, anchors or multi-line technique values are not understood.
+- **The sidecar parser handles the documented shape only.** The judge's reader (and the Linux
+  runner's, held to it) is line-based, not a YAML parser: flow sequences, anchors or
+  multi-line technique values are not understood.
   `rig.py check` catches a sidecar with no readable expectation, not one that is read wrong
   in a way the fixtures do not cover.
 - **Timing is heuristic.** Readiness is a log line (Linux) or the first event (Windows);

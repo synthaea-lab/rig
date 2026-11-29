@@ -23,7 +23,7 @@ die_usage() { echo "$RIG_SCRIPT: $*" >&2; exit 2; }
 die_env() { echo "$RIG_SCRIPT: $*" >&2; exit 2; }
 
 # need_values OPTION "NAME ..." VALUE...: a usage error unless OPTION got one non-empty value
-# per NAME. Call it as `need_values "$1" "SNAPSHOT SIDECAR RC" "${@:2:3}"` from an option loop.
+# per NAME. Call it as `need_values "$1" "FIRST SECOND" "${@:2:2}"` from an option loop.
 need_values() {
   local option=$1 names value
   read -ra names <<< "$2"

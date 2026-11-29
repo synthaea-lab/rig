@@ -5,11 +5,15 @@
 #
 # For each selected scenario: start the agent standalone on the rules checkout (plus any
 # YARA file the scenario brings), wait until its sensor listens, run the scenario script,
-# wait for the alerts to settle, snapshot them, stop the agent, and compare what fired with
-# the scenario's `.yaml` sidecar. One agent per scenario, so no state or late alert leaks
-# from one scenario into the next. Then write a Markdown report.
+# wait for the alerts to settle, snapshot them, and stop the agent. One agent per scenario,
+# so no state or late alert leaks from one scenario into the next. The runner collects and
+# does not judge: it writes what it saw to the run file runs/<stamp>/run.json and prints
+# `RESULTS: <path>`; the judge on the host (tools/judge.py) gives the verdicts and writes the
+# report (docs/scenario-runs.md, "Run file").
 #
-# Normally run by rig.py: `python rig.py run <machine> [scenario ...]`.
+# Normally run by rig.py: `python rig.py run <machine> [scenario ...]`. Run by hand, render
+# the run file with `python3 rig.py judge <run.json>` (in the guest, or on the host after
+# copying the file).
 #
 # Options:
 #   (no names)        every `default` scenario of runner/scenarios.conf
@@ -19,49 +23,40 @@
 #                     (works on any host with bash: `just test lab` runs it)
 #   --expectations F  print `technique|min_count|tolerance` per expected detection of the
 #                     sidecar F, run nothing (`python rig.py check` compares it with the
-#                     PowerShell runner's parser)
+#                     judge's parser)
 #   --catalog-rows F  print each row of the runner catalog F as the runner reads it, one
 #                     `name|set|root|needs|min_kernel|agent_flags|env|yara|settle|note`
 #                     line, run nothing (`python rig.py check` runs it on tests/catalog/)
-#   --judge SNAPSHOT SIDECAR RC
-#                     print the verdict on an alerts snapshot against the sidecar, for a
-#                     scenario script that exited RC, run nothing (`python rig.py check`
-#                     runs it on the fixtures in tests/judge/ and on every sidecar)
 #   --machine NAME    machine name for the report (default: the hostname)
-#   --report NAME     the report's file name, without .md (rig.py names it: the host's
-#                     local date, the machine, and -partial when scenarios were named);
-#                     default <UTC stamp>-<machine>, unique per run, so a run by hand never
-#                     replaces a report
+#   --report NAME     the report's name, recorded in the run file (rig.py names it: the
+#                     host's local date, the machine, and -partial when scenarios were
+#                     named); default <UTC stamp>-<machine>, unique per run
 #   --scenarios DIR   scenarios directory (default: $SYNTHAEA_ROOT/scenarios/scenarios)
 #
-# Results per scenario:
-#   PASS        every expected technique fired within [min_count, min_count + tolerance],
-#               nothing else fired
-#   UNEXPECTED  expectations met, but other techniques fired too (listed)
-#   FAIL        an expected technique fired too few or too many times
-#   ERROR       the agent did not start, or the script exited non-zero
-#   SKIP        a need is missing on this guest (command, LSM, kernel version)
-# Follow-up alerts (FOLLOW_UPS below: the escalation record the agent adds on top of every
-# detection) are listed but never judged, unless a sidecar expects them.
-# Exit status (runner/lib/common.sh): 0 when nothing FAILed or ERRORed, 1 when something did
-# (or --check found a problem), 2 on a usage error or when the guest is not ready to run
-# (no build, no rules checkout, no passwordless sudo).
+# Per scenario the run file records the outcome (ran, skipped with the unmet need, or the
+# agent did not start), the script's exit status, the alert snapshot, the sidecar, the
+# catalog note and the script's own FAIL/ERROR lines; per run, the guest's facts, the
+# build-info, `agent status` and the agents' WARN/ERROR lines.
+# Exit status (runner/lib/common.sh): 0 when every selected scenario was collected (whatever
+# its verdict will be), 1 when the catalog check found a problem, 2 on a usage error or when the guest
+# is not ready to run (no build, no rules checkout, no passwordless sudo).
 #
 # Environment: SYNTHAEA_ROOT (default /synthaea), RIG_STATE (default ~/synthaea-rig: reads
-# build-info from agent-build.sh, writes runs/ and reports/), SYNTHAEA_SOURCE (what the
-# sources are, set by rig.py).
+# build-info from agent-build.sh, writes runs/), SYNTHAEA_SOURCE (what the sources are, set
+# by rig.py).
 # No -e: a scenario's exit status is data the judge reads, not a reason to stop the run.
 set -uo pipefail
-# Character-aware ${var:0:n} for clip(): alert messages carry UTF-8 (arrows, dashes).
+# The UTF-8 in alert messages and logs (arrows, dashes) passes through as characters.
 export LC_ALL=C.UTF-8
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=runner/lib/common.sh
 . "$HERE/lib/common.sh"
+# shellcheck source=runner/lib/json.sh
+. "$HERE/lib/json.sh"
 ROOT=${SYNTHAEA_ROOT:-/synthaea}
 STATE=${RIG_STATE:-$HOME/synthaea-rig}
 CATALOG=$HERE/scenarios.conf
-FOLLOW_UPS=" RESPONSE-ESCALATE "
 SCEN_DIR=$ROOT/scenarios/scenarios
 MACHINE=$(hostname | sed 's/^synthaea-//')
 MODE=run
@@ -74,7 +69,6 @@ while [ $# -gt 0 ]; do
     --check) MODE=check ;;
     --expectations) need_values "$1" SIDECAR "${@:2:1}"; MODE=expectations; SIDECAR=$2; shift ;;
     --catalog-rows) need_values "$1" CATALOG "${@:2:1}"; MODE=catalog-rows; CATALOG=$2; shift ;;
-    --judge) need_values "$1" "SNAPSHOT SIDECAR RC" "${@:2:3}"; MODE=judge; SNAPSHOT=$2; SIDECAR=$3; SCRIPT_RC=$4; shift 3 ;;
     --machine) need_values "$1" NAME "${@:2:1}"; MACHINE=$2; shift ;;
     --report) need_values "$1" NAME "${@:2:1}"; REPORT_NAME=$2; shift ;;
     --scenarios) need_values "$1" DIR "${@:2:1}"; SCEN_DIR=$2; shift ;;
@@ -85,7 +79,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-clip() { local l; while IFS= read -r l; do printf '%s\n' "${l:0:$1}"; done; }   # cut -c splits UTF-8
+strip_colors() { sed 's/\x1b\[[0-9;]*m//g'; }   # the agent colors its log and status lines
 trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; [ "$s" = - ] && s=""; printf '%s' "$s"; }
 
 # --- catalog + sidecars ----------------------------------------------------------------
@@ -145,47 +139,6 @@ expect_text() {   # one-line summary of a sidecar's expectations
   printf '%s' "${out:-no alert}"
 }
 
-# --- judging ---------------------------------------------------------------------------
-count_alerts() {   # technique -> count, as `count technique` lines
-  grep -o '"technique":"[^"]*"' "$1" 2>/dev/null | sed 's/^"technique":"//; s/"$//' | sort | uniq -c
-}
-
-# judge SNAPSHOT SIDECAR RC: the verdict on the alerts a scenario raised (SNAPSHOT, absent
-# = none) against what its SIDECAR expects, for a script that exited RC. Reads only those
-# two files and prints five `key=value` lines: status (PASS, UNEXPECTED, FAIL, ERROR),
-# fired (count per expected technique), unexpected, follow_ups (FOLLOW_UPS not expected by
-# the sidecar), detail (why it is not PASS).
-judge() {
-  local snapshot=$1 sidecar=$2 rc=$3
-  local -A raised=() expected=()
-  local count technique min_count tolerance
-  local status fired="" unexpected="" follow_ups="" detail=""
-  while read -r count technique; do [ -n "$technique" ] && raised[$technique]=$count; done < <(count_alerts "$snapshot")
-  while IFS='|' read -r technique min_count tolerance; do
-    expected[$technique]=1
-    count=${raised[$technique]:-0}
-    fired+="${fired:+, }$technique ×$count"
-    if [ "$count" -lt "$min_count" ]; then detail+="${detail:+; }$technique fired $count×, needs ≥$min_count"
-    elif [ "$count" -gt $((min_count + tolerance)) ]; then detail+="${detail:+; }$technique fired $count×, allows ≤$((min_count + tolerance))"
-    fi
-  done < <(expectations "$sidecar")
-  for technique in $(printf '%s\n' "${!raised[@]}" | sort); do
-    [ -n "${expected[$technique]:-}" ] && continue
-    case $FOLLOW_UPS in
-      *" $technique "*) follow_ups+="${follow_ups:+, }$technique ×${raised[$technique]}" ;;
-      *) unexpected+="${unexpected:+, }$technique ×${raised[$technique]}" ;;
-    esac
-  done
-  if [ -n "$detail" ]; then status=FAIL
-  elif [ "$rc" -ne 0 ]; then status=ERROR; detail="script exited $rc"
-  elif [ -n "$unexpected" ]; then status=UNEXPECTED
-  else status=PASS
-  fi
-  [ "$status" = FAIL ] && [ "$rc" -ne 0 ] && detail+="; script exited $rc"
-  printf 'status=%s\nfired=%s\nunexpected=%s\nfollow_ups=%s\ndetail=%s\n' \
-    "$status" "$fired" "$unexpected" "$follow_ups" "$detail"
-}
-
 check() {
   local bad=0 n f
   [ -d "$SCEN_DIR" ] || die_env "no scenarios directory at $SCEN_DIR"
@@ -217,7 +170,6 @@ if [ "$MODE" = catalog-rows ]; then
 fi
 if [ "$MODE" = check ]; then check; exit; fi
 if [ "$MODE" = expectations ]; then expectations "$SIDECAR"; exit; fi
-if [ "$MODE" = judge ]; then judge "$SNAPSHOT" "$SIDECAR" "$SCRIPT_RC"; exit; fi
 if [ "$MODE" = list ]; then
   printf '%-24s %-8s %s\n' SCENARIO SET EXPECTED
   for n in "${ORDER[@]}"; do
@@ -246,7 +198,7 @@ STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 STARTED=$(date -u '+%F %H:%M')
 REPORT_NAME=${REPORT_NAME:-$STAMP-$MACHINE}
 RUN=$STATE/runs/$STAMP
-mkdir -p "$RUN" "$STATE/reports"
+mkdir -p "$RUN"
 KERNEL=$(uname -r)
 # Whoever runs this (a lab user over ssh) must not trip detections meant for attackers;
 # the agent's own sockets and our sudo calls are part of the measured noise, reported as is.
@@ -278,23 +230,15 @@ stop_agent() {   # $1 = sudo's pid, $2 = the agent's pid
   wait "$1" 2>/dev/null
 }
 
-# --- eBPF verifier summary -------------------------------------------------------------
+# --- agent status (the report's eBPF verifier summary) ----------------------------------
 echo "== agent status"
-sudo "$AGENT" status 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$RUN/status.txt"
-PROG_OK=$(grep -c 'accepted by the verifier' "$RUN/status.txt")
-CHECK_BAD=$(grep -E '^\[[A-Z]+\]' "$RUN/status.txt" | grep -vc '^\[OK\]')
-echo "   $PROG_OK programs accepted by the verifier, $CHECK_BAD check(s) not OK"
+sudo "$AGENT" status 2>&1 | strip_colors > "$RUN/status.txt"
+echo "   saved to $RUN/status.txt"
 
 # --- one scenario ----------------------------------------------------------------------
-declare -A R_STATUS R_FIRED R_UNEXP R_FOLLOW R_TIME R_DETAIL
 # The running agent's two pids, set by start_agent: sudo's (the job to wait for) and the agent's
 # (the process to signal, its child).
 AGENT_SUDO_PID="" AGENT_PID=""
-
-record_result() {   # $1 = scenario, then status, detail, seconds, fired, unexpected, follow-ups
-  local n=$1
-  R_STATUS[$n]=$2; R_DETAIL[$n]=$3; R_TIME[$n]=$4; R_FIRED[$n]=$5; R_UNEXP[$n]=$6; R_FOLLOW[$n]=$7
-}
 
 seconds_since() { echo $(( $(date +%s) - $1 )); }
 
@@ -359,31 +303,27 @@ wait_alerts_quiet() {   # $1 = scenario, $2 = the alert file
   done
 }
 
-# Judges the alert snapshot against the sidecar and records the verdict. The verdict stays in the
-# run directory with the rest of the raw material.
-record_verdict() {   # $1 = scenario, $2 = its run directory, $3 = the script's exit status, $4 = seconds
-  local n=$1 W=$2 rc=$3 key value status="" fired="" unexp="" follow="" fail=""
-  judge "$W/alerts.snapshot.ndjson" "$SCEN_DIR/$n.yaml" "$rc" > "$W/verdict"
-  while IFS='=' read -r key value; do
-    case $key in
-      status) status=$value ;;
-      fired) fired=$value ;;
-      unexpected) unexp=$value ;;
-      follow_ups) follow=$value ;;
-      detail) fail=$value ;;
-    esac
-  done < "$W/verdict"
-  [ "$rc" -ne 0 ] && fail+=$(scenario_failure_lines "$W/scenario.log")
-  record_result "$n" "$status" "$fail" "$4" "$fired" "$unexp" "$follow"
-  echo "   $status  fired: ${fired:-none}${unexp:+  | unexpected: $unexp}${fail:+  | ${fail%%$'\n'*}}"
+# Records what the runner saw of one scenario in its result.json, which the run file gathers.
+# The judge on the host reads it with the sidecar and the alerts it carries.
+record_result() {   # $1 = scenario, $2 = outcome, $3 = skip reason, $4 = script exit status, $5 = seconds
+  local n=$1 W=$RUN/$1
+  json_object \
+    name "$(json_string "$n")" \
+    outcome "$(json_string "$2")" \
+    skip_reason "$(json_string "$3")" \
+    script_exit "$4" \
+    seconds "$5" \
+    note "$(json_string "$(catalog_get "$n" note)")" \
+    agent_log "$(json_string "$W/agent.log")" \
+    sidecar "$(json_file_text "$SCEN_DIR/$n.yaml")" \
+    alerts "$(json_file_lines "$W/alerts.snapshot.ndjson")" \
+    script_failures "$(scenario_failure_lines "$W/scenario.log" | json_lines)" > "$W/result.json"
 }
 
-# A scenario that checks its own side says why it failed: its first FAIL/ERROR lines, as an
-# indented block to append to the detail (nothing when there are none).
-scenario_failure_lines() {   # $1 = the scenario's log
-  local why
-  why=$(grep -iE '(^|[[:space:]])(FAIL|ERROR)' "$1" | head -n 5 | sed 's/^[[:space:]]*//')
-  [ -n "$why" ] && printf '\n\nScenario output:\n\n%s' "$(printf '%s\n' "$why" | sed 's/^/    /')"
+# A scenario that checks its own side says why it failed: its first FAIL/ERROR lines, which
+# the judge shows when the script exited non-zero.
+scenario_failure_lines() {   # $1 = the scenario's log (absent for a scenario that did not run)
+  grep -iE '(^|[[:space:]])(FAIL|ERROR)' "$1" 2>/dev/null | head -n 5 | sed 's/^[[:space:]]*//'
 }
 
 run_one() {
@@ -391,14 +331,14 @@ run_one() {
   mkdir -p "$W/content/rules"
   reason=$(missing_need "$n")
   if [ -n "$reason" ]; then
-    record_result "$n" SKIP "$reason" 0 "" "" ""
-    echo "   SKIP: $reason"; return
+    record_result "$n" skipped "$reason" 0 0
+    echo "   skipped: $reason"; return
   fi
   stage_content "$n" "$W"
   start=$(date +%s)
   if ! start_agent "$n" "$W"; then
-    record_result "$n" ERROR "agent did not start (see $W/agent.log)" "$(seconds_since "$start")" "" "" ""
-    echo "   ERROR: agent did not start"; return
+    record_result "$n" agent-did-not-start "" 0 "$(seconds_since "$start")"
+    echo "   agent did not start (see $W/agent.log)"; return
   fi
   sleep 1
   run_script "$n" "$W"
@@ -407,7 +347,60 @@ run_one() {
   # Snapshot BEFORE stopping: the stop signal itself is a T1562.001 against the agent.
   cp "$W/alerts.ndjson" "$W/alerts.snapshot.ndjson" 2>/dev/null || : > "$W/alerts.snapshot.ndjson"
   stop_agent "$AGENT_SUDO_PID" "$AGENT_PID"
-  record_verdict "$n" "$W" "$rc" "$(seconds_since "$start")"
+  record_result "$n" ran "" "$rc" "$(seconds_since "$start")"
+  echo "   script exited $rc, $(grep -c . "$W/alerts.snapshot.ndjson") alert line(s) collected"
+}
+
+# --- run file --------------------------------------------------------------------------
+# The guest's facts for the report's header, then every scenario's result.json in run order.
+
+# The release ort-compat (or a hand-made equivalent) pinned for the C/C++ runtime, if any.
+runtime_pinned_from() {
+  local releases
+  releases=$(sed -n 's/^Pin: release n=//p' /etc/apt/preferences.d/* 2>/dev/null | sort -u | tr '\n' ' ')
+  printf '%s' "${releases% }"
+}
+
+kernel_facts() {
+  json_object \
+    release "$(json_string "$KERNEL")" \
+    arch "$(json_string "$(uname -m)")" \
+    lsms "$(json_string "$(cat /sys/kernel/security/lsm 2>/dev/null || echo "?")")" \
+    libc "$(json_string "$(getconf GNU_LIBC_VERSION 2>/dev/null || echo "musl")")"
+}
+
+# The WARN/ERROR lines every scenario's agent logged, colors stripped.
+agent_warnings() {
+  cat "$RUN"/*/agent.log 2>/dev/null | strip_colors | grep -E '^\S+Z +(WARN|ERROR)' | json_lines
+}
+
+scenario_results() {   # every selected scenario's result.json, as one JSON array in run order
+  local n out="[" sep=""
+  for n in "${NAMES[@]}"; do out+="$sep$(cat "$RUN/$n/result.json")"; sep=","; done
+  printf '%s]' "$out"
+}
+
+write_run_file() {   # $1 = the run file, $2 = the run's seconds
+  # The guest's, not the host's: there is nothing for shellcheck to follow.
+  # shellcheck source=/dev/null
+  . /etc/os-release
+  json_object \
+    format 1 \
+    report "$(json_string "$REPORT_NAME")" \
+    machine "$(json_string "$MACHINE")" \
+    hostname "$(json_string "$(hostname)")" \
+    os "$(json_string "${PRETTY_NAME:-?}")" \
+    runtime_pinned_from "$(json_string "$(runtime_pinned_from)")" \
+    kernel "$(kernel_facts)" \
+    build "$(json_pairs < "$STATE/build-info")" \
+    sources_at_run "$(json_string "${SYNTHAEA_SOURCE:-unknown}")" \
+    agent_status "$(json_file_lines "$RUN/status.txt")" \
+    agent_warnings "$(agent_warnings)" \
+    started "$(json_string "$STARTED")" \
+    seconds "$2" \
+    content "$(json_string "rules/")" \
+    run_dir "$(json_string "$RUN")" \
+    scenarios "$(scenario_results)" > "$1"
 }
 
 T0=$(date +%s)
@@ -416,86 +409,8 @@ for n in "${NAMES[@]}"; do
   run_one "$n"
 done
 TOTAL=$(( $(date +%s) - T0 ))
-
-# --- report ----------------------------------------------------------------------------
-# The guest's, not the host's: there is nothing for shellcheck to follow.
-# shellcheck source=/dev/null
-. /etc/os-release
-REPORT=$STATE/reports/$REPORT_NAME.md
-info() { sed -n "s/^$1=//p" "$STATE/build-info"; }
-fmt_time() { printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); }
-declare -A TALLY=()
-for n in "${NAMES[@]}"; do TALLY[${R_STATUS[$n]}]=$(( ${TALLY[${R_STATUS[$n]}]:-0} + 1 )); done
-summary=""
-for s in PASS UNEXPECTED FAIL ERROR SKIP; do [ -n "${TALLY[$s]:-}" ] && summary+="${summary:+ · }$s ${TALLY[$s]}"; done
-glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || echo "musl")
-lsms=$(cat /sys/kernel/security/lsm 2>/dev/null || echo "?")
-# ort-compat (or a hand-made equivalent) pins a next release for the C/C++ runtime and drags
-# base-files along, so os-release then names the next release: say so, the kernel is the row.
-compat=$(sed -n 's/^Pin: release n=//p' /etc/apt/preferences.d/* 2>/dev/null | sort -u | tr '\n' ' ')
-distro="${PRETTY_NAME:-?}"
-[ -n "$compat" ] && distro+=" (C/C++ runtime partially upgraded from ${compat% } by ort-compat; os-release follows base-files)"
-cell() { local s=${1:-—}; s=${s//|/\\|}; printf '%s' "$s"; }
-
-{
-  echo "# Lab run: $REPORT_NAME"
-  echo
-  echo "| | |"
-  echo "| --- | --- |"
-  echo "| Machine | \`$MACHINE\` ($(hostname)), $distro |"
-  echo "| Kernel | \`$KERNEL\` ($(uname -m)), LSMs \`$lsms\`, $glibc |"
-  echo "| Agent build | \`$(info agent_bin)\`, $(info profile), ONNX Runtime $(info ort), offline=$(info offline), built $(info built_at) in $(fmt_time "$(info build_seconds)") with $(info rustc) |"
-  echo "| Sources at build | $(cell "$(info source)") |"
-  echo "| Sources at run | $(cell "${SYNTHAEA_SOURCE:-unknown}") |"
-  echo "| eBPF verifier | $PROG_OK programs accepted; $CHECK_BAD status check(s) not OK |"
-  echo "| Run | started $STARTED UTC, ${#NAMES[@]} scenarios in $(fmt_time "$TOTAL"), one standalone agent per scenario, content = \`rules/\` |"
-  echo
-  echo "**$summary**"
-  echo
-  echo "| Scenario | Result | Expected (sidecar) | Fired | Unexpected | Time |"
-  echo "| --- | --- | --- | --- | --- | --- |"
-  for n in "${NAMES[@]}"; do
-    echo "| \`$n\` | ${R_STATUS[$n]} | $(cell "$(expect_text "$SCEN_DIR/$n.yaml")") | $(cell "${R_FIRED[$n]}") | $(cell "${R_UNEXP[$n]}") | ${R_TIME[$n]}s |"
-  done
-  echo
-  echo "## Details"
-  for n in "${NAMES[@]}"; do
-    echo
-    echo "### \`$n\`: ${R_STATUS[$n]}"
-    [ -n "${R_DETAIL[$n]}" ] && echo && echo "${R_DETAIL[$n]}"
-    [ -n "${R_FOLLOW[$n]}" ] && echo && echo "Follow-up alerts (not judged): ${R_FOLLOW[$n]}"
-    note=$(catalog_get "$n" note)
-    [ -n "$note" ] && echo && echo "Runner note: $note"
-    if [ -s "$RUN/$n/alerts.snapshot.ndjson" ]; then
-      echo
-      echo '```'
-      sed 's/.*"technique":"\([^"]*\)","message":"\(.*\)"}$/\1  \2/' "$RUN/$n/alerts.snapshot.ndjson" | clip 220
-      echo '```'
-    fi
-  done
-  echo
-  echo "## eBPF verifier (\`agent status\`)"
-  echo
-  echo '```'
-  grep -E '^\[' "$RUN/status.txt" | grep -v 'accepted by the verifier'
-  echo "... $PROG_OK programs accepted by the verifier"
-  grep -E '^\[' "$RUN/status.txt" | grep -v '^\[OK\]' || true
-  echo '```'
-  echo
-  echo "## Agent warnings"
-  echo
-  echo "Distinct WARN/ERROR lines the agent logged across the run (timestamps stripped):"
-  echo
-  echo '```'
-  cat "$RUN"/*/agent.log 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -E '^\S+Z +(WARN|ERROR)' \
-    | sed -E 's/^\S+Z +//; s/pid=[0-9]+/pid=N/g' | clip 200 | sort | uniq -c | sort -rn | head -20
-  echo '```'
-  echo
-  echo "Raw material (agent.log, scenario.log, alerts, events per scenario): \`$RUN\` in the guest."
-} > "$REPORT"
+write_run_file "$RUN/run.json" "$TOTAL"
 
 echo
-echo "== $summary in $(fmt_time "$TOTAL")"
-echo "REPORT: $REPORT"
-# The exit status: 1 when a scenario FAILed or ERRORed.
-[ -z "${TALLY[FAIL]:-}" ] && [ -z "${TALLY[ERROR]:-}" ]
+echo "== ${#NAMES[@]} scenario(s) collected in ${TOTAL}s"
+echo "RESULTS: $RUN/run.json"

@@ -6,11 +6,14 @@ quoting must not change what an ordinary build or run sends to a VM.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
@@ -190,6 +193,50 @@ class MachineReports(unittest.TestCase):
     def test_without_a_machine_lists_every_report(self) -> None:
         reports = [self.write("2026-11-28-win11.md", 100), self.write("2026-11-28-debian12-partial.md", 200)]
         self.assertEqual(rig.machine_reports(None), reports[::-1])
+
+
+
+class JudgeCommand(unittest.TestCase):
+    """`rig.py judge <run.json>`: the report of a run file a runner wrote, on stdout."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="rig-judge-")
+        self.addCleanup(scratch.cleanup)
+        self.run_file = Path(scratch.name) / "run.json"
+
+    def judge(self, raised: list[str]) -> tuple[int, str]:
+        scenario = {"name": "beacon", "outcome": "ran", "script_exit": 0, "seconds": 9,
+                    "sidecar": "expected_detections:\n  - technique: T1571\n",
+                    "alerts": [json.dumps({"technique": technique, "message": "m"}) for technique in raised],
+                    "script_failures": []}
+        self.run_file.write_text(json.dumps({
+            "format": 1, "report": "20261108T183855Z-debian12", "machine": "debian12", "hostname": "h", "os": "Debian",
+            "build": {}, "sources_at_run": "rig 1a2b", "started": "2026-11-08 18:38", "seconds": 9, "content": "rules/",
+            "run_dir": "/r", "scenarios": [scenario]}), encoding="utf-8")
+        with redirect_stdout(StringIO()) as out:
+            rc = rig.cmd_judge(str(self.run_file))
+        return rc, out.getvalue()
+
+    def test_prints_the_report_and_exits_0_when_nothing_failed(self) -> None:
+        rc, report = self.judge(["T1571"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(report.startswith("# Lab run: 20261108T183855Z-debian12\n"))
+        self.assertIn("| `beacon` | PASS |", report)
+
+    def test_exits_1_when_a_scenario_failed(self) -> None:
+        self.assertEqual(self.judge([])[0], 1)
+
+    def test_a_missing_run_file_cannot_run(self) -> None:
+        with self.assertRaises(rig.RigError) as raised:
+            rig.cmd_judge(str(self.run_file))
+        self.assertEqual(raised.exception.exit_code, 2)
+
+    def test_a_run_file_that_names_a_path_is_not_written_to_reports(self) -> None:
+        run = rig.read_run_file(json.dumps({
+            "format": 1, "report": "../escape", "machine": "m", "hostname": "h", "os": "o", "build": {},
+            "sources_at_run": "", "started": "", "seconds": 0, "content": "", "run_dir": "", "scenarios": []}), "test")
+        with self.assertRaisesRegex(rig.RigError, "not a file name"):
+            rig.write_report(run, [])
 
 
 if __name__ == "__main__":

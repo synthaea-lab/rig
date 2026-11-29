@@ -38,14 +38,16 @@ its own scope and returns the exit code (`Invoke-CargoBuild` in `agent-build.ps1
 `python rig.py run win11` runs `run-scenarios.ps1 -Machine win11 -Source <description>
 -Report <name> [scenario ...]` over WinRM as the box's administrator, the vagrant user.
 `rig.py` passes no `--elevated`: an administrator's WinRM session is already elevated.
-`-Report` is the report's name, as on Linux ([reports.md](reports.md#names)). It follows the
-Linux
+`-Report` is the report's name, as on Linux ([reports.md](reports.md#names)). Like the
+Linux runner, it collects and does not judge: it writes the same
+[run file](scenario-runs.md#run-file), which `rig.py` reads back and judges on the host. It
+follows the Linux
 [scenario lifecycle](scenario-runs.md#one-scenario) with these differences:
 
 - **Catalog.** `scenarios-windows.conf` has four columns: `name`, `set`, `expect` and `note`.
-  What a scenario must raise is in its `.yaml` sidecar, which the runner reads as the Linux one
-  does; `expect` carries it, as comma-separated `technique:min_count:tolerance` triples, only
-  for a scenario without a sidecar. There are no `root`, `needs`, `min_kernel`, `agent_flags`,
+  What a scenario must raise is in its `.yaml` sidecar, which the runner copies into the run
+  file for the judge; `expect` carries it, as comma-separated `technique:min_count:tolerance`
+  triples, only for a scenario without a sidecar, and the judge reads that cell then. There are no `root`, `needs`, `min_kernel`, `agent_flags`,
   `env`, `yara` or `settle` columns, so the Windows runner never SKIPs and always settles for
   3 s.
 - **Configuration.** Each scenario's agent gets its own `agent.toml`, written by
@@ -67,11 +69,20 @@ Linux
 - **Stop.** `Stop-Process -Force` on the agent's own PID, never by name, so a stray agent
   of another script is never killed. The runner refuses to start when an `agent.exe` is
   already running.
-- **Judging** applies the same rules (FAIL, then ERROR, then UNEXPECTED, then PASS;
-  `RESPONSE-ESCALATE` not judged), but writes `x` for `×` and `/` between tally items, since
-  the scripts stay ASCII.
-- **Report.** The header shows the Windows caption and build instead of kernel, LSMs and
-  verifier, and there is no agent-warning section.
+- **Run file.** The runner writes it with `ConvertTo-Json`, UTF-8 without a byte order
+  mark, and reads the agent's files as UTF-8 with .NET's own readers: Windows PowerShell
+  5.1 reads a file without a mark as ANSI, and serializes the strings `Get-Content` returns
+  with extra properties.
+- **Report.** The same judge and renderer as on Linux. The header shows the Windows caption
+  and an OS build row instead of kernel, LSMs and verifier, and there is no agent-warning
+  section, since the runner collects neither.
+
+Until the judge moved to the host, the Windows runner judged and wrote its report itself.
+That report wrote `x` for `×`, `-` for an empty cell and `/` between tally items (the
+scripts stay ASCII), titled its column `Expected`, gave durations in seconds, showed neither
+follow-ups nor catalog notes, and did not clip alert lines. A Windows report from the one
+renderer reads like a Linux one on all of these; `reports/2026-11-28-win11.md` and
+`reports/2026-11-29-win11.md` predate it.
 
 [`LabAgent.ps1`](../runner/LabAgent.ps1) holds the agent lifecycle (`New-LabAgentConfig`,
 `Start-LabAgent`, `Wait-AgentEvents`, `Stop-LabAgent`) that the runner and the admin
