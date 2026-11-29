@@ -89,8 +89,7 @@ class ShellExitCodes(unittest.TestCase):
                          (2, "run-scenarios: unknown option --bogus (see --help)\n"))
 
     def test_runner_option_without_its_values(self) -> None:
-        for args, needs in ((["--judge", "alerts.ndjson", "x.yaml"], "SNAPSHOT SIDECAR RC"),
-                            (["--scenarios"], "DIR"), (["--machine", ""], "NAME")):
+        for args, needs in ((["--expectations"], "SIDECAR"), (["--scenarios"], "DIR"), (["--machine", ""], "NAME")):
             with self.subTest(args=args):
                 self.assertEqual(self.run_script("runner/run-scenarios.sh", *args),
                                  (2, f"run-scenarios: {args[0]} needs {needs} (see --help)\n"))

@@ -122,10 +122,11 @@ incremental.
 | `list` | The machine catalog, with the box each machine uses on this host |
 | `up <machine>` | `vagrant up` with the host's provider; the first boot runs the provisioners |
 | `build <machine> [--offline] [--ort auto\|prebuilt\|static] [--ort-compat]` | Syncs the checkouts, builds the agent in the guest, checks that the toolchain would embed the eBPF probes, installs a default `/etc/synthaea/agent.toml` if none exists, and runs `agent status`, which passes every eBPF program through the kernel verifier |
-| `run <machine> [scenario ...]` | Re-syncs, then runs each scenario (default: every safe, self-contained one) against a fresh standalone agent and copies the report to `reports/`. Exits non-zero when a scenario fails or errors |
+| `run <machine> [scenario ...]` | Re-syncs, then runs each scenario (default: every safe, self-contained one) against a fresh standalone agent, judges the run on the host and writes the report to `reports/`. Exits non-zero when a scenario fails or errors |
+| `judge <run.json>` | Prints the report of a run file a runner wrote, such as one run by hand in a guest; exits 1 when a scenario fails or errors |
 | `report [machine]` | Prints the newest report, of one machine if given |
 | `down <machine> [--destroy]` | Halts the VM, or deletes it |
-| `check` | Checks what can be checked without a VM: the Python is ruff-clean, PowerShell scripts are ASCII and parse, shell scripts parse and are shellcheck-clean, the runner catalogs cover every scenario, both runners read every sidecar alike, the runner judges the `tests/judge/` snapshots as stated. See [CONTRIBUTING.md](CONTRIBUTING.md) |
+| `check` | Checks what can be checked without a VM: the Python is ruff-clean, PowerShell scripts are ASCII and parse, shell scripts parse and are shellcheck-clean, the runner catalogs cover every scenario, the judge gives the `tests/judge/` snapshots their stated verdicts and every sidecar's bounds theirs, the report renderer reproduces the committed reports. See [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 Every command exits 0 when it succeeds, 1 when it ran and something failed (a scenario, a
 check, the build) and 2 when it could not run (a usage error, or something missing such as
@@ -167,7 +168,13 @@ commit of every checkout at build and run time, the verifier summary, a table of
 scenario with its expected detections, what fired and what fired unexpectedly, then the
 alerts and agent warnings per scenario. The raw logs, alerts and events stay in the guest
 under `~/synthaea-rig/runs/<timestamp>/`.
-[reports/2026-11-08-debian12.md](reports/2026-11-08-debian12.md) is an example.
+[reports/2026-11-28-debian12.md](reports/2026-11-28-debian12.md) is an example.
+
+The runner in the guest only collects: it writes what it saw to a run file,
+`runs/<timestamp>/run.json`. `rig.py` reads that file back and judges it on the host, with
+one judge for Linux and Windows guests alike ([`tools/judge.py`](tools/judge.py)), which
+applies this table and nothing else
+([docs/scenario-runs.md](docs/scenario-runs.md#run-file) says why):
 
 | Result | Meaning |
 | --- | --- |

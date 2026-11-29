@@ -8,12 +8,12 @@
   For each selected scenario (default: the `default` set of scenarios-windows.conf): start
   the agent standalone on the rules checkout with a lab config confined to the run
   directory, wait for its first event, run the scenario, let the alerts settle, snapshot
-  them, stop the agent, and compare with the scenario's expectations (its .yaml sidecar
-  when it has one, else the catalog's `expect` column). Writes a Markdown report and
-  prints `REPORT: <path>`. Results: PASS, UNEXPECTED, FAIL, ERROR, SKIP, as on Linux.
-  -Report is the report's file name without .md, which rig.py gives as on Linux (the host's
-  local date, the machine, and -partial when scenarios were named); without it, the report
-  is named <UTC stamp>-<machine>, unique per run, so a run by hand never replaces one.
+  them, and stop the agent. The runner collects and does not judge: it writes what it saw
+  (the script's exit code, the alert snapshot, the scenario's .yaml sidecar or, without one,
+  the catalog's `expect` column) to the run file runs\<stamp>\run.json and prints
+  `RESULTS: <path>`. The judge on the host (tools/judge.py) gives the verdicts, the same for
+  both guests, and writes the report. -Report is the report's name, recorded in the run file,
+  which rig.py gives as on Linux; without it, the name is <UTC stamp>-<machine>.
 
   Needs an elevated session: an administrator's WinRM session already is one, as the
   vagrant user's is. ASCII only, Windows PowerShell 5.1 compatible, strict mode (Latest)
@@ -33,87 +33,77 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$scenDir = Join-Path $Root "scenarios\scenarios"
-$catalog = Join-Path $PSScriptRoot "scenarios-windows.conf"
-. (Join-Path $PSScriptRoot "LabAgent.ps1")
-$buildInfo = Join-Path $State "build-info"
-if (-not (Test-Path $buildInfo)) { throw "no ${buildInfo}: build first (python rig.py build $Machine)" }
-$info = @{}
-Get-Content $buildInfo | ForEach-Object { $k, $v = $_ -split "=", 2; $info[$k] = $v }
-$agent = $info["agent_bin"]
-if (-not (Test-Path $agent)) { throw "agent binary $agent missing: build first" }
+# The run file's format, which tools/run_results.py checks (RUN_FILE_FORMAT).
+$runFileFormat = 1
 
-# --- catalog + expectations -----------------------------------------------------------
-$rows = [ordered]@{}
-foreach ($line in Get-Content $catalog) {
-  if ($line -match '^\s*(#|$)') { continue }
-  $c = $line -split '\|' | ForEach-Object { $_.Trim() }
-  $rows[$c[0]] = [pscustomobject]@{ Set = $c[1]; Expect = $c[2]; Note = $c[3] }
-}
-
-function Get-Expectations {
-  <# The expected detections of scenario $Name: its sidecar's expected_detections when
-     $scenDir has a $Name.yaml, else the catalog's `expect` column. Returns one list of
-     (Technique, Min, Tol), wrapped so that an empty or single list stays a list. #>
-  param([Parameter(Mandatory)][string]$Name)
-  $yaml = Join-Path $scenDir "$Name.yaml"
-  $out = @()
-  if (Test-Path $yaml) {
-    $in = $false; $cur = $null
-    foreach ($l in Get-Content $yaml) {
-      if ($l -match '^expected_detections:') { $in = $true; continue }
-      if ($in -and $l -match '^[^\s#-]') { break }
-      if (-not $in) { continue }
-      $l = ($l -split '#')[0]
-      if ($l -match 'technique:\s*["'']?([^"'']+)["'']?\s*$') {
-        if ($cur) { $out += $cur }
-        $cur = [pscustomobject]@{ Technique = $Matches[1].Trim(); Min = 1; Tol = 0 }
-      } elseif ($l -match 'min_count:\s*(\d+)' -and $cur) { $cur.Min = [int]$Matches[1] }
-      elseif ($l -match 'tolerance:\s*(\d+)' -and $cur) { $cur.Tol = [int]$Matches[1] }
-    }
-    if ($cur) { $out += $cur }
-    return ,$out
-  }
-  $spec = $rows[$Name].Expect
-  if ($spec -and $spec -ne "-") {
-    foreach ($e in $spec -split ",") {
-      $t, $m, $o = $e.Trim() -split ":"
-      $out += [pscustomobject]@{ Technique = $t; Min = [int]$m; Tol = [int]$o }
-    }
-  }
-  return ,$out
-}
-
-if ($Names.Count -eq 0) { $Names = @($rows.Keys | Where-Object { $rows[$_].Set -eq "default" }) }
-foreach ($n in $Names) { if (-not $rows.Contains($n)) { throw "unknown scenario '$n' (see $catalog)" } }
-if (Get-Process -Name "agent" -ErrorAction SilentlyContinue) { throw "an agent.exe is already running; stop it first" }
-
-$startedUtc = (Get-Date).ToUniversalTime()
-$stamp = $startedUtc.ToString("yyyyMMddTHHmmssZ")
-if (-not $Report) { $Report = "$stamp-$Machine" }
-$run = Join-Path $State "runs\$stamp"
-New-Item -ItemType Directory -Force -Path $run, (Join-Path $State "reports") | Out-Null
-
-function Get-Counts {
-  <# How many times each technique fired in the alerts file $File (none if it is missing). #>
+function Read-TextLines {
+  <# The non-empty lines of the text file $File; none when it is missing. The agent writes
+     UTF-8, which Windows PowerShell 5.1 reads as ANSI unless told; a byte order mark (the
+     UTF-16 of a 5.1 redirection) still wins. Plain .NET strings: the ones Get-Content
+     returns carry properties that 5.1's ConvertTo-Json would serialize. #>
   param([Parameter(Mandatory)][string]$File)
-  $counts = @{}
-  if (Test-Path $File) {
-    foreach ($l in Get-Content -LiteralPath $File -Encoding UTF8) {
-      if ($l -match '"technique":"([^"]*)"') { $counts[$Matches[1]] = 1 + [int]$counts[$Matches[1]] }
-    }
+  if (Test-Path -LiteralPath $File) {
+    [System.IO.File]::ReadAllLines($File, [System.Text.Encoding]::UTF8) | Where-Object { $_ -ne "" }
   }
-  return $counts
 }
 
-function Get-AlertLines {
-  <# The alerts of the file $File as report lines, "technique  message". The agent writes
-     UTF-8, which Windows PowerShell 5.1 reads as ANSI unless told. #>
+function Read-TextFile {
+  <# The whole of the text file $File, or $null when it is missing. #>
   param([Parameter(Mandatory)][string]$File)
-  foreach ($l in Get-Content -LiteralPath $File -Encoding UTF8) {
-    $alert = ConvertFrom-Json $l
-    "$($alert.technique)  $($alert.message)"
+  if (Test-Path -LiteralPath $File) { [System.IO.File]::ReadAllText($File, [System.Text.Encoding]::UTF8) } else { $null }
+}
+
+function Read-BuildInfo {
+  <# The key=value lines of build-info (agent-build.ps1), as an ordered map of strings. #>
+  param([Parameter(Mandatory)][string]$File)
+  $info = [ordered]@{}
+  foreach ($line in Read-TextLines $File) {
+    $key, $value = $line -split "=", 2
+    $info[$key] = [string]$value
   }
+  $info
+}
+
+function Get-ScenarioFailureLines {
+  <# A scenario that checks its own side says why it failed: the first five FAIL/ERROR
+     lines of its log $Log, which the judge shows when the script exited non-zero. #>
+  param([Parameter(Mandatory)][string]$Log)
+  Read-TextLines $Log | Where-Object { $_ -match '(^|\s)(FAIL|ERROR)' } | Select-Object -First 5 |
+    ForEach-Object { $_.TrimStart() }
+}
+
+function New-ScenarioResult {
+  <# The run file's record of scenario $Name before it runs: its catalog row $Row, and the
+     sidecar $Sidecar (null when the scenario has none, and the judge reads the row's
+     `expect` instead). The runner fills in what happened. #>
+  param(
+    [Parameter(Mandatory)][string]$Name,
+    [Parameter(Mandatory)]$Row,
+    [Parameter(Mandatory)][string]$Sidecar
+  )
+  [ordered]@{
+    name = $Name
+    outcome = "ran"
+    skip_reason = ""
+    agent_log = ""
+    script_exit = 0
+    seconds = 0
+    note = $(if ($Row.Note -eq "-") { "" } else { $Row.Note })
+    sidecar = Read-TextFile $Sidecar
+    catalog_expect = $Row.Expect
+    alerts = @()
+    script_failures = @()
+  }
+}
+
+function Write-RunFile {
+  <# Writes the run $Run to $Path as JSON, UTF-8 without a byte order mark. #>
+  param(
+    [Parameter(Mandatory)]$Run,
+    [Parameter(Mandatory)][string]$Path
+  )
+  $json = ConvertTo-Json -InputObject $Run -Depth 6
+  [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding $false))
 }
 
 function Invoke-ScenarioScript {
@@ -131,112 +121,96 @@ function Invoke-ScenarioScript {
   $LASTEXITCODE
 }
 
+function Wait-AlertsQuiet {
+  <# Settles: 3 s, then until the alert file $Alerts has been quiet for 2 s (max 20 s). #>
+  param([Parameter(Mandatory)][string]$Alerts)
+  Start-Sleep -Seconds 3
+  $last = -1; $quiet = 0
+  for ($i = 0; $i -lt 20 -and $quiet -lt 2; $i++) {
+    $size = if (Test-Path $Alerts) { (Get-Item $Alerts).Length } else { 0 }
+    if ($size -eq $last) { $quiet++ } else { $quiet = 0 }
+    $last = $size; Start-Sleep -Seconds 1
+  }
+}
+
+$scenDir = Join-Path $Root "scenarios\scenarios"
+$catalog = Join-Path $PSScriptRoot "scenarios-windows.conf"
+. (Join-Path $PSScriptRoot "LabAgent.ps1")
+$buildInfo = Join-Path $State "build-info"
+if (-not (Test-Path $buildInfo)) { throw "no ${buildInfo}: build first (python rig.py build $Machine)" }
+$info = Read-BuildInfo $buildInfo
+$agent = $info["agent_bin"]
+if (-not (Test-Path $agent)) { throw "agent binary $agent missing: build first" }
+
+$rows = [ordered]@{}
+foreach ($line in Get-Content $catalog) {
+  if ($line -match '^\s*(#|$)') { continue }
+  $c = $line -split '\|' | ForEach-Object { $_.Trim() }
+  $rows[$c[0]] = [pscustomobject]@{ Set = $c[1]; Expect = $c[2]; Note = $c[3] }
+}
+
+if ($Names.Count -eq 0) { $Names = @($rows.Keys | Where-Object { $rows[$_].Set -eq "default" }) }
+foreach ($n in $Names) { if (-not $rows.Contains($n)) { throw "unknown scenario '$n' (see $catalog)" } }
+if (Get-Process -Name "agent" -ErrorAction SilentlyContinue) { throw "an agent.exe is already running; stop it first" }
+
+$startedUtc = (Get-Date).ToUniversalTime()
+$stamp = $startedUtc.ToString("yyyyMMddTHHmmssZ")
+if (-not $Report) { $Report = "$stamp-$Machine" }
+$runDir = Join-Path $State "runs\$stamp"
+New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+
 $results = @()
 $t0 = Get-Date
 foreach ($n in $Names) {
   Write-Host "== $n"
-  $dir = Join-Path $run $n
+  $dir = Join-Path $runDir $n
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  $expect = Get-Expectations $n
-  $r = [pscustomobject]@{ Name = $n; Status = ""; Fired = ""; Unexpected = ""; Detail = ""; Seconds = 0; Expect = $expect }
+  $r = New-ScenarioResult -Name $n -Row $rows[$n] -Sidecar (Join-Path $scenDir "$n.yaml")
   $start = Get-Date
   $config = New-LabAgentConfig -Dir $dir -PipeName "synthaea-lab-runner"
   $labAgent = Start-LabAgent -AgentExe $agent -Config $config -Dir $dir `
     -RunArgs @("--standalone", "--content-dir", "`"$Root`"") -StdoutLog "agent.out.log" -StderrLog "agent.log"
+  $r.agent_log = $labAgent.StderrLog
   if (-not (Wait-AgentEvents $labAgent -TimeoutSec 45)) {
     Stop-LabAgent $labAgent
-    $r.Status = "ERROR"; $r.Detail = "agent did not start (see $($labAgent.StderrLog))"
-    $r.Seconds = [int]((Get-Date) - $start).TotalSeconds; $results += $r; Write-Host "   ERROR"; continue
+    $r.outcome = "agent-did-not-start"
+    $r.seconds = [int]((Get-Date) - $start).TotalSeconds; $results += $r
+    Write-Host "   agent did not start (see $($labAgent.StderrLog))"; continue
   }
-  $alerts = $labAgent.Alerts
   Start-Sleep -Seconds 2
 
-  $rc = Invoke-ScenarioScript -Script (Join-Path $scenDir "$n.ps1") -Log (Join-Path $dir "scenario.log")
-
-  # Settle: 3 s, then until the alert file has been quiet for 2 s (max 20 s).
-  Start-Sleep -Seconds 3
-  $last = -1; $quiet = 0
-  for ($i = 0; $i -lt 20 -and $quiet -lt 2; $i++) {
-    $size = if (Test-Path $alerts) { (Get-Item $alerts).Length } else { 0 }
-    if ($size -eq $last) { $quiet++ } else { $quiet = 0 }
-    $last = $size; Start-Sleep -Seconds 1
-  }
+  $log = Join-Path $dir "scenario.log"
+  $r.script_exit = Invoke-ScenarioScript -Script (Join-Path $scenDir "$n.ps1") -Log $log
+  Wait-AlertsQuiet $labAgent.Alerts
   $snap = Join-Path $dir "alerts.snapshot.ndjson"
-  if (Test-Path $alerts) { Copy-Item $alerts $snap } else { New-Item -ItemType File $snap | Out-Null }
+  if (Test-Path $labAgent.Alerts) { Copy-Item $labAgent.Alerts $snap } else { New-Item -ItemType File $snap | Out-Null }
   Stop-LabAgent $labAgent
-  $r.Seconds = [int]((Get-Date) - $start).TotalSeconds
-
-  $got = Get-Counts $snap
-  $fired = @(); $fail = @(); $unexp = @()
-  foreach ($e in $expect) {
-    $c = [int]$got[$e.Technique]
-    $fired += "$($e.Technique) x$c"
-    if ($c -lt $e.Min) { $fail += "$($e.Technique) fired $c times, needs >= $($e.Min)" }
-    elseif ($c -gt $e.Min + $e.Tol) { $fail += "$($e.Technique) fired $c times, allows <= $($e.Min + $e.Tol)" }
-  }
-  # Follow-ups (the escalation record added on top of every detection) are never judged.
-  foreach ($t in $got.Keys) {
-    if ($expect | Where-Object { $_.Technique -eq $t }) { continue }
-    if ($t -eq "RESPONSE-ESCALATE") { continue }
-    $unexp += "$t x$($got[$t])"
-  }
-  if ($fail.Count) { $r.Status = "FAIL"; if ($rc -ne 0) { $fail += "script exited $rc" } }
-  elseif ($rc -ne 0) { $r.Status = "ERROR"; $fail += "script exited $rc" }
-  elseif ($unexp.Count) { $r.Status = "UNEXPECTED" }
-  else { $r.Status = "PASS" }
-  $r.Fired = $fired -join ", "; $r.Unexpected = $unexp -join ", "; $r.Detail = $fail -join "; "
-  Write-Host "   $($r.Status)  fired: $($r.Fired)  $($r.Unexpected)  $($r.Detail)"
+  $r.seconds = [int]((Get-Date) - $start).TotalSeconds
+  $r.alerts = @(Read-TextLines $snap)
+  $r.script_failures = @(Get-ScenarioFailureLines $log)
+  Write-Host "   script exited $($r.script_exit), $($r.alerts.Count) alert line(s) collected"
   $results += $r
 }
 $total = [int]((Get-Date) - $t0).TotalSeconds
 
-# --- report ---------------------------------------------------------------------------
 $os = Get-CimInstance Win32_OperatingSystem
-$reportPath = Join-Path $State "reports\$Report.md"
-$tally = ($results | Group-Object Status | ForEach-Object { "$($_.Name) $($_.Count)" }) -join " / "
-function Format-Cell {
-  <# $Text as one Markdown table cell: pipes escaped, "-" when empty. #>
-  param([string]$Text)
-  if ($Text) { $Text -replace '\|', '\|' } else { "-" }
-}
-$md = @()
-$md += "# Lab run: $Report"
-$md += ""
-$md += "| | |"
-$md += "| --- | --- |"
-$md += "| Machine | ``$Machine`` ($env:COMPUTERNAME), $($os.Caption) |"
-$md += "| OS build | $($os.Version) ($env:PROCESSOR_ARCHITECTURE) |"
-$md += "| Agent build | ``$agent``, $($info['profile']), ONNX Runtime $($info['ort']), built $($info['built_at']) in $($info['build_seconds'])s with $($info['rustc']) |"
-$md += "| Sources at build | $(Format-Cell $info['source']) |"
-$md += "| Sources at run | $(Format-Cell $Source) |"
-$md += "| Run | started $($startedUtc.ToString('yyyy-MM-dd HH:mm')) UTC, $($Names.Count) scenarios in ${total}s, one standalone agent per scenario, content = ``rules\`` |"
-$md += ""
-$md += "**$tally**"
-$md += ""
-$md += "| Scenario | Result | Expected | Fired | Unexpected | Time |"
-$md += "| --- | --- | --- | --- | --- | --- |"
-foreach ($r in $results) {
-  $exp = ($r.Expect | ForEach-Object { "$($_.Technique) x$($_.Min)" + $(if ($_.Tol) { "(+$($_.Tol))" } else { "" }) }) -join ", "
-  $md += "| ``$($r.Name)`` | $($r.Status) | $(Format-Cell $exp) | $(Format-Cell $r.Fired) | $(Format-Cell $r.Unexpected) | $($r.Seconds)s |"
-}
-$md += ""
-$md += "## Details"
-foreach ($r in $results) {
-  $md += ""
-  $md += "### ``$($r.Name)``: $($r.Status)"
-  if ($r.Detail) { $md += ""; $md += $r.Detail }
-  $snap = Join-Path $run "$($r.Name)\alerts.snapshot.ndjson"
-  if ((Test-Path $snap) -and (Get-Item $snap).Length -gt 0) {
-    $md += ""; $md += '```'
-    $md += Get-AlertLines $snap
-    $md += '```'
-  }
-}
-$md += ""
-$md += "Raw material (agent.log, scenario.log, alerts, events per scenario): ``$run`` in the guest."
-$md | Set-Content -LiteralPath $reportPath -Encoding UTF8
+$runFile = Join-Path $runDir "run.json"
+Write-RunFile -Path $runFile -Run ([ordered]@{
+  format = $runFileFormat
+  report = $Report
+  machine = $Machine
+  hostname = $env:COMPUTERNAME
+  os = [string]$os.Caption
+  os_build = [ordered]@{ version = [string]$os.Version; arch = [string]$env:PROCESSOR_ARCHITECTURE }
+  build = $info
+  sources_at_run = $Source
+  started = $startedUtc.ToString("yyyy-MM-dd HH:mm")
+  seconds = $total
+  content = "rules\"
+  run_dir = $runDir
+  scenarios = $results
+})
 Write-Host ""
-Write-Host "== $tally in ${total}s"
-Write-Host "REPORT: $reportPath"
-if ($results | Where-Object { $_.Status -in @("FAIL", "ERROR") }) { exit 1 }
+Write-Host "== $($Names.Count) scenario(s) collected in ${total}s"
+Write-Host "RESULTS: $runFile"
 exit 0

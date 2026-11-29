@@ -5,7 +5,8 @@
     python rig.py up <machine>                  boot (and on first boot provision) a VM
     python rig.py build <machine> [--offline] [--ort auto|prebuilt|static] [--ort-compat] [--dry-run]
     python rig.py run <machine> [scenario ...] [--dry-run]
-                                                run scenarios, copy the report to reports/
+                                                run scenarios, judge them, write reports/<name>.md
+    python rig.py judge <run.json>              print the report of a run file a runner wrote
     python rig.py report [machine]              print the newest report
     python rig.py down <machine> [--destroy]    halt (or delete) the VM
     python rig.py check                         lint the rig's scripts and scenario catalog
@@ -26,13 +27,14 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import zipfile
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from tools.judge import Verdict, judge_alerts, judge_scenario, run_failed, sidecar_expectations
+from tools.report import console_summary, render_report
 from tools.riglib import (
     EXIT_FAILED,
     RIG,
@@ -47,6 +49,7 @@ from tools.riglib import (
     vagrant_run,
     vagrant_stream,
 )
+from tools.run_results import CollectedRun, RunFileError, parse_run
 
 MACHINES_JSON = RIG / "machines.json"
 REPORTS = RIG / "reports"
@@ -447,8 +450,8 @@ def report_name(name: str, scenarios: list[str], day: date) -> str:
 
 
 def run_command(name: str, guest: Guest, source: str, report: str, scenarios: list[str]) -> list[str]:
-    """The vagrant arguments that run `scenarios` (default: the catalog's) in the guest and
-    write the report named `report` (report_name()); `source` is source_info()."""
+    """The vagrant arguments that run `scenarios` (default: the catalog's) in the guest, for
+    the report named `report` (report_name()); `source` is source_info()."""
     if guest.windows:
         return guest.shell(name, guest.invoke("runner/run-scenarios.ps1", Flag("-Machine"), name,
                                               Flag("-Source"), source, Flag("-Report"), report, *scenarios))
@@ -477,10 +480,13 @@ def cmd_build(name: str, options: LinuxBuildOptions, dry_run: bool = False) -> N
     vagrant_run(*args)
 
 
-REPORT_LINE = "REPORT: "
+RESULTS_LINE = "RESULTS: "
 
 
 def cmd_run(name: str, scenarios: list[str], dry_run: bool = False) -> int:
+    """Runs the scenarios in the guest, which collects; then judges the run file it wrote and
+    writes the report here. Exits with the runner's code when it failed, else 1 when a
+    scenario FAILed or ERRORed."""
     target = machine(name)
     guest = Guest.of(target)
     need_siblings()
@@ -489,32 +495,81 @@ def cmd_run(name: str, scenarios: list[str], dry_run: bool = False) -> int:
         print_dry_run(args)
         return 0
     sync(target)
-    report = ""
+    results = ""
 
-    def note_report(line: str) -> None:
-        """Keeps the guest path of the runner's last `REPORT: <path>` line."""
-        nonlocal report
-        if line.startswith(REPORT_LINE):
-            report = line[len(REPORT_LINE):].strip()
+    def note_results(line: str) -> None:
+        """Keeps the guest path of the runner's last `RESULTS: <path>` line."""
+        nonlocal results
+        if line.startswith(RESULTS_LINE):
+            results = line[len(RESULTS_LINE):].strip()
 
-    rc = vagrant_stream(*args, on_line=note_report)
-    if not report:
-        # The runner stopped before its report: keep its exit code, which says whether the
+    rc = vagrant_stream(*args, on_line=note_results)
+    if not results:
+        # The runner stopped before its run file: keep its exit code, which says whether the
         # guest was not ready (2) or the catalog check failed (1); without one, a run failed.
-        raise RigError("the runner wrote no report (see its output above)", rc or EXIT_FAILED)
-    print(f"report: {fetch_report(name, guest, report)}")
-    return rc
+        raise RigError("the runner wrote no run file (see its output above)", rc or EXIT_FAILED)
+    run = read_run_file(fetch_results(name, guest, results), f"{name}:{results}")
+    verdicts = judge_run(run)
+    report = write_report(run, verdicts)
+    print("\n".join(console_summary(run, verdicts)))
+    print(f"report: {report}")
+    return rc or judged_exit_code(verdicts)
 
 
-def fetch_report(name: str, guest: Guest, path: str) -> Path:
-    """Copies the report at `path` in machine `name` to reports/ (LF line endings)."""
+def fetch_results(name: str, guest: Guest, path: str) -> str:
+    """The run file at `path` in machine `name`."""
     fetched = vagrant_capture(*guest.shell(name, guest.read_file(path)))
     if fetched.returncode != 0:
         raise RigError(f"could not fetch {path} from {name}: {fetched.stderr.strip()}")
-    dest = REPORTS / Path(path.replace("\\", "/")).name
+    return fetched.stdout
+
+
+def read_run_file(text: str, origin: str) -> CollectedRun:
+    """The run file `text`, read from `origin`; a runner and judge that disagree are an error."""
+    try:
+        return parse_run(text)
+    except RunFileError as err:
+        raise RigError(f"{origin}: {err}", EXIT_FAILED) from err
+
+
+def judge_run(run: CollectedRun) -> list[Verdict]:
+    """Each scenario's verdict, in run order."""
+    try:
+        return [judge_scenario(scenario) for scenario in run.scenarios]
+    except RunFileError as err:
+        raise RigError(str(err), EXIT_FAILED) from err
+
+
+def judged_exit_code(verdicts: list[Verdict]) -> int:
+    return EXIT_FAILED if run_failed(verdicts) else 0
+
+
+# A report name is a file name in reports/: rig.py's report_name(), or a hand run's
+# <UTC stamp>-<machine>.
+REPORT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def write_report(run: CollectedRun, verdicts: list[Verdict]) -> Path:
+    """Writes the report of `run` to reports/<its name>.md (LF line endings)."""
+    if not REPORT_NAME.fullmatch(run.report):
+        raise RigError(f"the run file names its report {run.report!r}, not a file name", EXIT_FAILED)
+    dest = REPORTS / f"{run.report}.md"
     REPORTS.mkdir(exist_ok=True)
-    dest.write_text(fetched.stdout.replace("\r\n", "\n"), encoding="utf-8", newline="\n")
+    dest.write_text(render_report(run, verdicts), encoding="utf-8", newline="\n")
     return dest
+
+
+def cmd_judge(path: str) -> int:
+    """Prints the report of the run file at `path`, as `run` would write it; exits 1 when a
+    scenario FAILed or ERRORed."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as err:
+        raise RigError(f"cannot read {path}: {err.strerror}") from err
+    run = read_run_file(text, path)
+    verdicts = judge_run(run)
+    print(render_report(run, verdicts), end="")
+    return judged_exit_code(verdicts)
 
 
 def machine_reports(name: str | None) -> list[Path]:
@@ -542,8 +597,8 @@ def cmd_down(name: str, destroy: bool) -> None:
 def cmd_check() -> None:
     """What CI can check without a VM: the unit tests pass, the Python is ruff-clean, every
     PowerShell script is ASCII and parses, shell scripts parse and are shellcheck-clean, the catalogs
-    match the scenarios, the two runners read the sidecars alike, run-scenarios.sh judges
-    alert snapshots as tests/judge states, every PowerShell script run as a file sets strict
+    match the scenarios, run-scenarios.sh reads the sidecars as the judge does, the judge
+    gives every sidecar's bounds their verdicts, every PowerShell script run as a file sets strict
     mode first and no dot-sourced one changes its caller's modes, runner/windows/validate-admin.ps1
     loads its scenarios sibling, reads the agent's output and its phases judge faked hosts as
     stated, runner/LabAgent.ps1 writes the lab config and drives an agent by pid, the scripts
@@ -584,9 +639,8 @@ def run_checks(bash: str) -> None:
     else:
         print(f"skipped: no {scenarios} for the runner catalog check")
     check_runner_reads_catalog_as_stated(bash)
-    check_runners_read_sidecars_alike(bash, scenarios)
-    check_runner_judges_as_stated(bash)
-    check_runner_judges_every_sidecar(bash, scenarios)
+    check_runner_reads_sidecars_as_the_judge(bash, scenarios)
+    check_judge_bounds_of_every_sidecar(scenarios)
     check_powershell_strict_mode()
     check_admin_validation_loads_common()
     check_admin_validation_reads_agent_output()
@@ -670,11 +724,11 @@ def check_runner_reads_catalog_as_stated(bash: str) -> None:
 SIDECAR_FIXTURES = RIG / "tests" / "sidecars"
 
 
-def check_runners_read_sidecars_alike(bash: str, scenarios: Path) -> None:
-    """run-scenarios.sh and run-scenarios.ps1 each parse the sidecars' expected_detections
-    (Linux guests have no pwsh, Windows guests no bash). The bash parser must read what each
-    fixture in tests/sidecars states in its `# reads:` lines; where pwsh exists, the
-    PowerShell parser must read the same as the bash one from the fixtures and every sidecar."""
+def check_runner_reads_sidecars_as_the_judge(bash: str, scenarios: Path) -> None:
+    """run-scenarios.sh still parses sidecars in the guest, for --list and its catalog check
+    (Linux guests have no Python guaranteed); the judge parses them on the host. The bash
+    parser must read what each fixture in tests/sidecars states in its `# reads:` lines (the
+    judge's tests hold it to the same), and read every fixture and real sidecar as the judge."""
     fixtures = sorted(SIDECAR_FIXTURES.glob("*.yaml"))
     sidecars = fixtures + (sorted(scenarios.glob("*.yaml")) if scenarios.is_dir() else [])
     from_bash = {sidecar: bash_expectations(bash, sidecar) for sidecar in sidecars}
@@ -682,17 +736,13 @@ def check_runners_read_sidecars_alike(bash: str, scenarios: Path) -> None:
              for fixture in fixtures if from_bash[fixture] != stated_expectations(fixture)]
     if wrong:
         raise CheckFailed("run-scenarios.sh misreads these sidecar fixtures:\n" + "\n".join(wrong))
-    print(f"runners: run-scenarios.sh reads the {len(fixtures)} sidecar fixtures as stated", flush=True)
-    pwsh = shutil.which("pwsh")
-    if not pwsh:
-        print("skipped: no pwsh for the bash/PowerShell sidecar parser parity check")
-        return
-    from_pwsh = powershell_expectations(pwsh, sidecars)
-    drift = [f"  {sidecar.name}: bash {from_bash[sidecar]} vs PowerShell {from_pwsh[sidecar]}"
-             for sidecar in sidecars if from_bash[sidecar] != from_pwsh[sidecar]]
+    from_judge = {sidecar: judge_expectations(sidecar) for sidecar in sidecars}
+    drift = [f"  {sidecar.name}: bash {from_bash[sidecar]} vs the judge {from_judge[sidecar]}"
+             for sidecar in sidecars if from_bash[sidecar] != from_judge[sidecar]]
     if drift:
-        raise CheckFailed("the runners read these sidecars differently:\n" + "\n".join(drift))
-    print(f"runners: bash and PowerShell read {len(sidecars)} sidecars alike", flush=True)
+        raise CheckFailed("run-scenarios.sh and the judge read these sidecars differently:\n" + "\n".join(drift))
+    print(f"runner: run-scenarios.sh reads the {len(fixtures)} sidecar fixtures as stated, "
+          f"and {len(sidecars)} sidecars as the judge does", flush=True)
 
 
 def stated_expectations(fixture: Path) -> list[str]:
@@ -707,86 +757,42 @@ def bash_expectations(bash: str, sidecar: Path) -> list[str]:
                           cwd=RIG, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout.splitlines()
 
 
-def powershell_expectations(pwsh: str, sidecars: list[Path]) -> dict[Path, list[str]]:
-    out = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File",
-                          str(RIG / "tests" / "print-ps-expectations.ps1"), *map(str, sidecars)],
-                         cwd=RIG, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
-    read: dict[Path, list[str]] = {sidecar: [] for sidecar in sidecars}
-    for line in out.splitlines():
-        path, expectation = line.split("|", 1)
-        read[Path(path)].append(expectation)
-    return read
+def judge_expectations(sidecar: Path) -> list[str]:
+    """The judge's reading of a sidecar, as `technique|min_count|tolerance` lines."""
+    return [f"{expected.technique}|{expected.min_count}|{expected.tolerance}"
+            for expected in sidecar_expectations(sidecar.read_text(encoding="utf-8"))]
 
 
-JUDGE_FIXTURES = RIG / "tests" / "judge"
-
-
-def check_runner_judges_as_stated(bash: str) -> None:
-    """Golden test of run-scenarios.sh's verdict: each case in tests/judge holds an alerts
-    snapshot (alerts.ndjson, absent for none) and a `verdict` file naming the sidecar fixture
-    and the script's exit code in `# sidecar:` / `# rc:` lines; its other lines are what
-    `run-scenarios.sh --judge` must print."""
-    wrong = []
-    cases = sorted(case for case in JUDGE_FIXTURES.iterdir() if case.is_dir())
-    for case in cases:
-        stated = (case / "verdict").read_text(encoding="utf-8").splitlines()
-        sidecar = SIDECAR_FIXTURES / stated_value(stated, "sidecar")
-        judged = bash_verdict(bash, case / "alerts.ndjson", sidecar, int(stated_value(stated, "rc")))
-        if judged != [line for line in stated if not line.startswith("#")]:
-            wrong.append(f"  {case.name}: judged {judged}")
-    if wrong:
-        raise CheckFailed("run-scenarios.sh judges these tests/judge cases otherwise than stated:\n"
-                          + "\n".join(wrong))
-    print(f"runner: run-scenarios.sh judges the {len(cases)} snapshot fixtures as stated", flush=True)
-
-
-def check_runner_judges_every_sidecar(bash: str, scenarios: Path) -> None:
-    """Each real sidecar's expectations are judged at their bounds: a snapshot with every
-    expected technique at min_count passes, one at min_count + tolerance + 1 fails."""
+def check_judge_bounds_of_every_sidecar(scenarios: Path) -> None:
+    """Each real sidecar's expectations are judged at their bounds: every expected technique
+    at min_count and at min_count + tolerance passes, one more fails, one fewer fails."""
     sidecars = sorted(scenarios.glob("*.yaml")) if scenarios.is_dir() else []
     if not sidecars:
-        print(f"skipped: no sidecars in {scenarios} for the runner verdict check")
+        print(f"skipped: no sidecars in {scenarios} for the judge's bounds check")
         return
-    wrong = []
-    with tempfile.TemporaryDirectory(prefix="rig-judge-") as scratch:
-        snapshot = Path(scratch) / "alerts.ndjson"
-        for sidecar in sidecars:
-            expected = [line.split("|") for line in bash_expectations(bash, sidecar)]
-            at_min = {technique: int(min_count) for technique, min_count, _ in expected}
-            write_alert_snapshot(snapshot, at_min)
-            if verdict_status(bash_verdict(bash, snapshot, sidecar, 0)) != "PASS":
-                wrong.append(f"  {sidecar.name}: does not PASS with {at_min}")
-            if not expected:
-                continue
-            over = {technique: int(min_count) + int(tolerance) + 1 for technique, min_count, tolerance in expected}
-            write_alert_snapshot(snapshot, over)
-            if verdict_status(bash_verdict(bash, snapshot, sidecar, 0)) != "FAIL":
-                wrong.append(f"  {sidecar.name}: does not FAIL with {over}")
+    wrong = [f"  {sidecar.name}: {problem}" for sidecar in sidecars for problem in bound_problems(sidecar)]
     if wrong:
-        raise CheckFailed("run-scenarios.sh misjudges these sidecars at their bounds:\n" + "\n".join(wrong))
-    print(f"runner: run-scenarios.sh judges {len(sidecars)} sidecars at their bounds", flush=True)
+        raise CheckFailed("the judge misjudges these sidecars at their bounds:\n" + "\n".join(wrong))
+    print(f"judge: {len(sidecars)} sidecars judged at their bounds", flush=True)
 
 
-def stated_value(lines: list[str], key: str) -> str:
-    """The value of a `# key: value` line."""
-    prefix = f"# {key}: "
-    return next(line[len(prefix):].strip() for line in lines if line.startswith(prefix))
+def bound_problems(sidecar: Path) -> list[str]:
+    """How the judge misjudges the sidecar at its bounds, one line per wrong verdict."""
+    expected = sidecar_expectations(sidecar.read_text(encoding="utf-8"))
+    bounds = [("PASS", {e.technique: e.min_count for e in expected}),
+              ("PASS", {e.technique: e.max_count for e in expected})]
+    if expected:
+        bounds.append(("FAIL", {e.technique: e.max_count + 1 for e in expected}))
+    if any(e.min_count > 0 for e in expected):
+        bounds.append(("FAIL", {e.technique: max(e.min_count - 1, 0) for e in expected}))
+    return [f"does not {status} with {counts}" for status, counts in bounds
+            if judge_alerts(alert_lines(counts), expected, 0).status != status]
 
 
-def write_alert_snapshot(path: Path, counts: dict[str, int]) -> None:
-    """An alerts snapshot with `count` alerts per technique, in the agent's NDJSON shape."""
-    alerts = [json.dumps({"technique": technique, "message": f"alert {index}"}, separators=(",", ":"))
-              for technique, count in counts.items() for index in range(count)]
-    path.write_text("".join(f"{alert}\n" for alert in alerts), encoding="utf-8", newline="\n")
-
-
-def bash_verdict(bash: str, snapshot: Path, sidecar: Path, rc: int) -> list[str]:
-    command = [bash, "runner/run-scenarios.sh", "--judge", snapshot.as_posix(), sidecar.as_posix(), str(rc)]
-    return subprocess.run(command, cwd=RIG, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout.splitlines()
-
-
-def verdict_status(verdict: list[str]) -> str:
-    return next(line.removeprefix("status=") for line in verdict if line.startswith("status="))
+def alert_lines(counts: dict[str, int]) -> list[str]:
+    """`count` alert lines per technique, in the agent's NDJSON shape."""
+    return [json.dumps({"technique": technique, "message": f"alert {index}"}, separators=(",", ":"))
+            for technique, count in counts.items() for index in range(count)]
 
 
 def run_powershell_test(test: str, what: str, *args: str) -> None:
@@ -849,8 +855,8 @@ def check_rig_common() -> None:
 
 
 def check_powershell_runner_functions() -> None:
-    """runner/run-scenarios.ps1's functions count, format and run a scenario as
-    tests/run-scenarios-functions.ps1 states."""
+    """runner/run-scenarios.ps1's functions read what a scenario left, record it for the run
+    file and run a scenario as tests/run-scenarios-functions.ps1 states."""
     run_powershell_test("run-scenarios-functions.ps1", "runner/run-scenarios.ps1 function check")
 
 
@@ -888,6 +894,7 @@ def main() -> int:
     p.add_argument("machine")
     p.add_argument("scenarios", nargs="*", help="default: every default scenario of runner/scenarios.conf")
     p.add_argument("--dry-run", action="store_true", help="print the guest command instead of syncing and running it")
+    sub.add_parser("judge").add_argument("run_file", help="a run.json from a runner's run directory")
     sub.add_parser("report").add_argument("machine", nargs="?")
     p = sub.add_parser("down")
     p.add_argument("machine")
@@ -900,6 +907,7 @@ def main() -> int:
         "up": lambda: cmd_up(args.machine),
         "build": lambda: cmd_build(args.machine, LinuxBuildOptions(args.offline, args.ort, args.ort_compat), args.dry_run),
         "run": lambda: cmd_run(args.machine, args.scenarios, args.dry_run),
+        "judge": lambda: cmd_judge(args.run_file),
         "report": lambda: cmd_report(args.machine),
         "down": lambda: cmd_down(args.machine, args.destroy),
         "check": cmd_check,

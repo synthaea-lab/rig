@@ -3,9 +3,9 @@
 The rig has two halves. On the host, [`rig.py`](../rig.py) reads the machine catalog and
 drives Vagrant. In the guest, plain bash or PowerShell scripts build the agent and run the
 scenarios. The two halves meet in three places only: the synced sources, one command line
-per step, and the report file the guest writes. Everything the guest does can therefore also
-be run by hand over `vagrant ssh`, plain SSH or WinRM, which is how a failing step is
-debugged.
+per step, and the run file the guest writes, which the host judges into a report. Everything
+the guest does can therefore also be run by hand over `vagrant ssh`, plain SSH or WinRM, which
+is how a failing step is debugged.
 
 ```mermaid
 flowchart LR
@@ -13,22 +13,24 @@ flowchart LR
     R[rig.py] -->|reads| C[(machines.json)]
     V[vagrant/Vagrantfile] -->|reads| C
     R -->|vagrant up / rsync / ssh / winrm / upload| V
-    R -->|writes| REP[(reports/)]
+    R -->|judges with| J[tools/judge.py<br/>tools/report.py]
+    J -->|writes| REP[(reports/)]
   end
   subgraph Guest
     P[provisioning/agent-build.sh<br/>or agent-build.ps1] -->|writes| BI[(build-info)]
     RUN[runner/run-scenarios.sh<br/>or run-scenarios.ps1] -->|reads| BI
-    RUN -->|writes| GR[(reports/DATE-MACHINE.md)]
+    RUN -->|writes| GR[(runs/STAMP/run.json)]
   end
   V -->|boots, provisions| Guest
-  R -->|REPORT: path, then cat| GR
+  R -->|RESULTS: path, then cat| GR
 ```
 
 ## Host side
 
 | File | Role |
 | --- | --- |
-| [`rig.py`](../rig.py) | The CLI: `list`, `up`, `build`, `run`, `report`, `down`, `check`. Python 3.10+, standard library only, so it runs on any host without a virtualenv. |
+| [`rig.py`](../rig.py) | The CLI: `list`, `up`, `build`, `run`, `judge`, `report`, `down`, `check`. Python 3.10+, standard library only, so it runs on any host without a virtualenv. |
+| [`tools/run_results.py`](../tools/run_results.py), [`tools/judge.py`](../tools/judge.py), [`tools/report.py`](../tools/report.py) | The run file both runners write and its reader; the one judge of both guests' runs; the report renderer ([scenario-runs.md](scenario-runs.md#run-file)). |
 | [`tools/riglib.py`](../tools/riglib.py) | What `rig.py` and [`tools/offline_bundle.py`](../tools/offline_bundle.py) share: the rig's paths, the provider choice, the vagrant wrappers, the exit-code convention. |
 | [`machines.json`](../machines.json) | The one machine catalog. Read by both `rig.py` and the Vagrantfile, so nothing else lists machines. See [machines.md](machines.md). |
 | [`vagrant/Vagrantfile`](../vagrant/Vagrantfile) | Turns the catalog into Vagrant machines on every provider: boxes, resources, synced folders, provisioners. |
@@ -106,16 +108,24 @@ $ python3 rig.py build debian12 --offline --ort-compat --dry-run
 1. Computes the source description again (the sources at run time may differ from those at
    build time; the report shows both).
 2. Syncs the sources.
-3. Streams `runner/run-scenarios.sh --machine <machine> [scenario ...]` (Linux, with
-   `SYNTHAEA_SOURCE`) or `runner/run-scenarios.ps1 -Machine <machine> -Source <description>
-   [scenario ...]` (Windows) through `vagrant ssh` or `vagrant winrm`, echoing each line.
-4. Keeps the path from the runner's last `REPORT: <path>` line
-   ([`cmd_run`](../rig.py)), reads that file back through the same channel
-   ([`fetch_report`](../rig.py)) and writes it to `reports/<file name>` with LF line endings.
+3. Streams `runner/run-scenarios.sh --machine <machine> --report <name> [scenario ...]`
+   (Linux, with `SYNTHAEA_SOURCE`) or `runner/run-scenarios.ps1 -Machine <machine> -Source
+   <description> -Report <name> [scenario ...]` (Windows) through `vagrant ssh` or
+   `vagrant winrm`, echoing each line.
+4. Keeps the path from the runner's last `RESULTS: <path>` line
+   ([`cmd_run`](../rig.py)), reads that run file back through the same channel
+   ([`fetch_results`](../rig.py)), judges it, writes `reports/<name>.md` with LF line
+   endings, and prints each scenario that did not PASS and the tally.
 
-The exit code is the runner's: 0 when no scenario FAILed or ERRORed, 1 otherwise. When the
-runner stops before writing a report (no build, catalog error), `run` reports that and exits
-with the runner's code, or 1 if the runner exited 0 without a report line.
+The exit code is 1 when a scenario FAILed or ERRORed, 0 otherwise, or the runner's own code
+when it failed. When the runner stops before writing a run file (no build, catalog error),
+`run` reports that and exits with the runner's code, or 1 if the runner exited 0 without a
+results line. A run file the judge cannot read (another `format`, a missing field) exits 1.
+
+### `judge <run.json>`
+
+Prints the report of a run file without touching a VM, and exits as `run` would: 1 when a
+scenario FAILed or ERRORed. It renders a runner run by hand, or a run file judged again.
 
 ### `report [machine]`
 
@@ -166,15 +176,15 @@ Windows the line passes through PowerShell's parser. [`Guest`](../rig.py) builds
 
 | Where | What | Written by |
 | --- | --- | --- |
-| `rig/reports/` | Fetched reports, `<date>-<machine>.md`; ignored by git | `rig.py run` |
+| `rig/reports/` | Reports, `<date>-<machine>.md`; ignored by git | `rig.py run` |
 | `rig/.offline/` | Offline bundles and the Windows source zip; ignored by git | `offline_bundle.py`, `rig.py build/run` |
 | `rig/vagrant/.vagrant/` | Vagrant's machine state and generated SSH keys | Vagrant |
-| `~/synthaea-rig/` (Linux guest) | `build-info`, `build.log`, `status.txt`, `runs/<stamp>/`, `reports/` | `agent-build.sh`, `run-scenarios.sh` |
+| `~/synthaea-rig/` (Linux guest) | `build-info`, `build.log`, `runs/<stamp>/` (with `run.json` and `status.txt`) | `agent-build.sh`, `run-scenarios.sh` |
 | `~/synthaea-offline/` (Linux guest) | The unpacked offline bundle and its private `CARGO_HOME` | `agent-build.sh --offline` |
-| `C:\synthaea-rig\` (Windows guest) | `build-info`, `build.log`, `runs\<stamp>\`, `reports\` | `agent-build.ps1`, `run-scenarios.ps1` |
+| `C:\synthaea-rig\` (Windows guest) | `build-info`, `build.log`, `runs\<stamp>\` (with `run.json`) | `agent-build.ps1`, `run-scenarios.ps1` |
 
 `RIG_STATE` (Linux) or `-State` (Windows) moves the guest state directory. The raw material
-of a run (agent log, scenario output, alerts, events) stays in the guest; only the report
+of a run (agent log, scenario output, alerts, events) stays in the guest; only the run file
 comes back to the host.
 
 ## Exit codes

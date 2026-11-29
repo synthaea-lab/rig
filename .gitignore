@@ -3,7 +3,7 @@
 .DS_Store
 # Offline build bundles (tools/offline_bundle.py).
 /.offline/
-# Scenario run reports (runner/run-scenarios.sh, fetched by `python rig.py run`): local by default.
+# Scenario run reports (written by `python rig.py run` from the guest's run file): local by default.
 # Keep one as evidence with `git add -f reports/<file>` and cite it from docs/machine-matrix.md.
 /reports/*
 !/reports/README.md

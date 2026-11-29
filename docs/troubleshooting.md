@@ -50,4 +50,5 @@ command yourself in the guest (`vagrant ssh <machine>` from `vagrant/`) to see i
 | A `BAYES` or lineage alert names `sshd` or your shell | The operator's own session, seen by the correlator. Reported as UNEXPECTED |
 | `timestomp-linux` is SKIP on kernel 6.1 or 5.15 | Expected: its catalog row has `min_kernel` 6.3, because the `inode_setattr` LSM hook it relies on has the `(idmap, dentry, attr)` signature only from 6.3. The runner skips it without starting an agent |
 | A scenario's console output is truncated under PowerShell | PowerShell drops interleaved output from `vagrant ssh`. Trust the report and the files in the run directory, not the screen |
-| `rig.py run` ends with `the runner wrote no report` | The runner stopped before its report (exit 2: the guest is not ready; exit 1: the catalog check failed). Its own message is above |
+| `rig.py run` ends with `the runner wrote no run file` | The runner stopped before its run file (exit 2: the guest is not ready; exit 1: the catalog check failed). Its own message is above |
+| `rig.py run` ends with `the run file has format N, this judge reads format M` | The rig in the guest and the one on the host differ: re-run `rig.py run`, which syncs the host's rig first |

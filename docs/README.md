@@ -45,7 +45,7 @@ Read [architecture](architecture.md) first; the other pages each cover one part.
 - [offline-builds.md](offline-builds.md): the vendored bundle that lets a guest build
   without crates.io or the ONNX Runtime CDN.
 - [scenario-runs.md](scenario-runs.md): the runner catalog format, one scenario's
-  lifecycle, how expectations are read and alerts judged.
+  lifecycle, the run file the runners write, how expectations are read and alerts judged.
 - [reports.md](reports.md): what a report contains, the result values, recording a result.
 - [windows.md](windows.md): Windows guests, Hyper-V hosts, and the Windows-only
   validation and capture scripts.

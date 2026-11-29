@@ -21,8 +21,12 @@ the rig can check without a VM. Run it before opening a pull request. It needs t
   the one `provisioning/agent-build.sh` computes in bash, `tests/test_riglib.py` the
   exit codes of `tools/riglib.py`, which both tools share, `tests/test_exit_codes.py`
   how `rig.py` and the bash scripts follow the [exit-code convention](#exit-codes),
-  and `tests/test_agent_build.py` what `provisioning/agent-build.sh` runs, refuses and
-  records in `build-info`, against a fake guest (Linux only);
+  `tests/test_agent_build.py` what `provisioning/agent-build.sh` runs, refuses and
+  records in `build-info`, against a fake guest (Linux only), `tests/test_judge.py` that the
+  judge (`tools/judge.py`) gives the alert snapshots in `tests/judge/` the verdict each case's
+  `verdict` file states and every verdict at its bounds, `tests/test_report.py` that the
+  renderer (`tools/report.py`) rebuilds the committed reports from the inputs they state, and
+  `tests/test_run_results.py` that the run file both runners write reads back whole;
 - the Python (`rig.py`, `tools/`, `tests/`) is clean under `ruff.toml` when `ruff` is
   installed (CI pins it);
 - every PowerShell script is ASCII, and parses when `pwsh` is installed;
@@ -33,17 +37,17 @@ the rig can check without a VM. Run it before opening a pull request. It needs t
   (`tests/test_catalog.py` pins each message, which names the machine);
 - the runner catalogs (`runner/scenarios.conf`, `runner/scenarios-windows.conf`) have a row
   for every scenario, and every sidecar is readable; `run-scenarios.sh` reads the rows of
-  `tests/catalog/scenarios.conf` as its `# reads:` lines state;
-- `run-scenarios.sh` judges the alert snapshots in `tests/judge/` as each case's `verdict`
-  file states, and judges every sidecar at its bounds: a PASS with every expected technique
-  at `min_count`, a FAIL past `min_count + tolerance`;
+  `tests/catalog/scenarios.conf` as its `# reads:` lines state, and every sidecar as the
+  judge does;
+- the judge gives every sidecar's bounds their verdict: a PASS with every expected technique
+  at `min_count` and at `min_count + tolerance`, a FAIL at one more and at one fewer;
 - with PowerShell (`pwsh`) installed, every PowerShell script outside `tests/` that runs as
   a file sets `Set-StrictMode -Version Latest` as its first statement, and the dot-sourced
   ones (`vagrant/hyperv/helpers.ps1`, `powershell/RigCommon.ps1`, `runner/LabAgent.ps1`) set
   neither strict mode nor `$ErrorActionPreference` in the session that loads them
   (`tests/strict-mode.ps1`; a command that needs another preference sets it in its own
-  function scope); `run-scenarios.ps1` reads every sidecar exactly as
-  `run-scenarios.sh` does, `runner/windows/validate-admin.ps1` resolves its scenarios
+  function scope); `run-scenarios.ps1`'s functions read what a scenario left and record it
+  for the run file (`tests/run-scenarios-functions.ps1`), `runner/windows/validate-admin.ps1` resolves its scenarios
   sibling, reads alerts and events that leave fields out
   (`tests/validate-admin-agent-output.ps1`), and its phase functions record, against fakes
   of the ETW host and the agent, the results and calls `tests/validate-admin-phases.ps1`
@@ -66,8 +70,8 @@ change that touches the runners or provisioning is best also run on at least one
 to the guest without syncing or running anything.
 
 `.gitattributes` fixes line endings: LF for shell scripts and the catalogs, which run inside
-Linux guests, LF for the `tests/judge/` fixtures, which the bash runner reads on Windows too,
-and CRLF for PowerShell scripts, the lab `agent.toml` template and the `tests/lab-agent/`
+Linux guests, LF for the `tests/judge/` fixtures, which the judge's tests compare line for
+line, and CRLF for PowerShell scripts, the lab `agent.toml` template and the `tests/lab-agent/`
 configs. Keep new files within those patterns.
 
 ## Exit codes
@@ -99,7 +103,7 @@ Scenarios live in [synthaea-lab/scenarios](https://github.com/synthaea-lab/scena
    scenario, `opt-in` with a note for one that needs setup the runner does not do, and the
    root, required commands or LSMs, oldest kernel, extra agent flags, environment, extra
    YARA files and settle time.
-3. Run `python3 rig.py check`. A sidecar shape the runners must handle gets a fixture in
+3. Run `python3 rig.py check`. A sidecar shape the readers must handle gets a fixture in
    `tests/sidecars/`; a verdict rule, a case in `tests/judge/` (an `alerts.ndjson` snapshot
    and the `verdict` it must get).
 4. Run `python3 rig.py run <machine> <name>` to see it on a VM; the report says PASS or why

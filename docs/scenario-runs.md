@@ -2,11 +2,14 @@
 
 `python3 rig.py run <machine> [scenario ...]` runs scenarios from the
 [scenarios](https://github.com/synthaea-lab/scenarios) checkout against a fresh agent, judges
-the alerts against each scenario's expectations, and writes a report. The work happens in the
-guest, in [`runner/run-scenarios.sh`](../runner/run-scenarios.sh) on Linux and
-[`runner/run-scenarios.ps1`](../runner/run-scenarios.ps1) on Windows. This page describes the
-Linux runner, which is the reference; [windows.md](windows.md#the-windows-runner) lists where
-the Windows one differs.
+the alerts against each scenario's expectations, and writes a report. The work is split in
+two. In the guest, a runner collects: [`runner/run-scenarios.sh`](../runner/run-scenarios.sh)
+on Linux, [`runner/run-scenarios.ps1`](../runner/run-scenarios.ps1) on Windows, each writes
+what it saw to one [run file](#run-file). On the host, one judge reads that file:
+[`tools/judge.py`](../tools/judge.py) gives each scenario its verdict and
+[`tools/report.py`](../tools/report.py) writes the report ([reports.md](reports.md)). This
+page describes the Linux runner, which is the reference;
+[windows.md](windows.md#the-windows-runner) lists where the Windows one differs.
 
 ## Two sources of truth
 
@@ -28,7 +31,7 @@ information with the rules the runner applies.
 
 | Column | Values | Effect |
 | --- | --- | --- |
-| `name` | scenario stem | The runner runs `<scenarios>/scenarios/<name>.sh` and judges against `<name>.yaml` |
+| `name` | scenario stem | The runner runs `<scenarios>/scenarios/<name>.sh`; the judge reads `<name>.yaml` |
 | `set` | `default` or `opt-in` | `default`: safe and self-contained, part of a plain `rig.py run`. `opt-in`: needs setup the runner does not do (the note says what); runs only when named |
 | `root` | `yes` or `no` | `yes` runs the script under `sudo` |
 | `needs` | space-separated | Each word is a command that must exist, `a/b` for "a or b", or `lsm:<name>` for an LSM that must be active in `/sys/kernel/security/lsm`. A missing need makes the scenario SKIP with the reason |
@@ -46,7 +49,7 @@ dns-exfil                | default | no   | python3        | -          | --enab
 ```
 
 runs `dns-exfil.sh` as the `vagrant` user, skips it where `python3` is missing, starts the
-agent with `--enable-dns-capture`, and waits at least 3 s before judging.
+agent with `--enable-dns-capture`, and waits at least 3 s before taking the alert snapshot.
 
 Cells are trimmed of spaces and tabs; blank lines and lines starting with `#` (after leading
 whitespace) are skipped; a short row leaves the missing cells empty.
@@ -86,12 +89,16 @@ expected_detections:
 | `min_count` | 1 | Fewest alerts of that technique that must fire |
 | `tolerance` | 0 | How many more than `min_count` may fire |
 
-[`expectations`](../runner/run-scenarios.sh) is a small awk parser rather than a YAML
-library, because Linux guests have no YAML parser guaranteed and the Windows runner must read
-the same files with PowerShell 5.1. It handles exactly the documented shape: the block starts
-at `expected_detections:`, ends at the next top-level key, ignores `#` comments, and starts a
-new expectation at each `technique:`. `--expectations FILE` prints one
-`technique|min_count|tolerance` line per expectation:
+The judge's [`sidecar_expectations`](../tools/judge.py) reads them: a small line reader
+rather than a YAML library, so the host needs nothing beyond the Python standard library. It
+handles exactly the documented shape: the block starts at `expected_detections:`, ends at the
+next top-level key, ignores `#` comments, and starts a new expectation at each `technique:`.
+
+The Linux runner keeps its own reader, the awk [`expectations`](../runner/run-scenarios.sh),
+because it runs in the guest, where Python is not guaranteed: `--list` shows each
+scenario's expectations with it, and the catalog check refuses a sidecar it cannot read. It
+judges nothing. `--expectations FILE` prints one `technique|min_count|tolerance` line per
+expectation:
 
 ```console
 $ bash runner/run-scenarios.sh --expectations tests/sidecars/defaults-and-quotes.yaml
@@ -101,8 +108,9 @@ T1486|3|0
 RESPONSE-KILL|1|20
 ```
 
-Where `pwsh` is installed, `rig.py check` holds both runners to the same reading of every
-sidecar ([testing.md](testing.md#rigpy-check)).
+`rig.py check` holds the awk reader to the judge's reading of every fixture and every real
+sidecar ([testing.md](testing.md#rigpy-check)). The Windows runner does not read sidecars: it
+copies each one into the run file as text.
 
 ## One scenario
 
@@ -139,38 +147,107 @@ one scenario into the next. [`run_one`](../runner/run-scenarios.sh):
 8. **Stop.** `SIGINT` through `sudo`, up to 15 s to exit, then `SIGKILL`. The agent runs as
    root under `sudo`, so the runner reads liveness from `/proc/<pid>` and signals through
    `sudo`.
-9. **Judge** (`record_verdict`) the snapshot (below) and write the verdict to `<run>/<name>/verdict`. When the
-   script exited non-zero, the first five lines of `scenario.log` that contain `FAIL` or
-   `ERROR` are added to the detail, since a self-checking scenario says there why it failed.
+9. **Record** (`record_result`) what was seen in `<run>/<name>/result.json`: the outcome,
+   the script's exit status, the time, the catalog note, the sidecar's text, the snapshot's
+   alert lines, and the first five lines of `scenario.log` that contain `FAIL` or `ERROR`,
+   since a self-checking scenario says there why it failed. A skipped scenario and one whose
+   agent did not start are recorded the same way, with their outcome.
 
 Before the first scenario the runner also checks the guest (a `build-info`, an executable
 agent, `/etc/synthaea/agent.toml`, the rules checkout, passwordless `sudo`; each missing one
 exits 2), creates `/run/synthaea` for the agent's local control socket, and saves
-`agent status` to `runs/<stamp>/status.txt` for the report's verifier summary.
+`agent status` to `runs/<stamp>/status.txt` for the report's verifier summary. After the
+last one it writes the run file and prints `RESULTS: <path>`.
+
+## Run file
+
+Both runners write one `runs/<stamp>/run.json` per run, and nothing else for the host: no
+verdict, no report. [`tools/run_results.py`](../tools/run_results.py) reads it, refusing a
+file whose `format` it does not know or whose fields are missing or mistyped.
+
+```json
+{
+  "format": 1,
+  "report": "2026-11-28-debian12",
+  "machine": "debian12", "hostname": "synthaea-debian12",
+  "os": "Debian GNU/Linux 13 (trixie)", "runtime_pinned_from": "trixie",
+  "kernel": {"release": "6.1.0-17-amd64", "arch": "x86_64", "lsms": "lockdown,...", "libc": "glibc 2.41"},
+  "build": {"agent_bin": "/synthaea/agent/target/release/agent", "source": "agent 679b7234, ...", "...": "..."},
+  "sources_at_run": "agent 679b7234, ...",
+  "agent_status": ["[OK]   privileges: uid=0", "..."],
+  "agent_warnings": ["2026-11-28T22:37:01.123Z  WARN sensor_linux::ebpf: ...", "..."],
+  "started": "2026-11-28 22:37", "seconds": 264, "content": "rules/",
+  "run_dir": "/home/vagrant/synthaea-rig/runs/20261128T223705Z",
+  "scenarios": [
+    {
+      "name": "beacon", "outcome": "ran", "skip_reason": "", "script_exit": 0, "seconds": 21,
+      "note": "", "agent_log": "/home/vagrant/synthaea-rig/runs/20261128T223705Z/beacon/agent.log",
+      "sidecar": "name: beacon\nexpected_detections:\n  ...",
+      "alerts": ["{\"ts_ns\":...,\"technique\":\"T1571\",\"message\":\"...\"}", "..."],
+      "script_failures": []
+    }
+  ]
+}
+```
+
+| Field | Content |
+| --- | --- |
+| `report` | The report's name: `--report`/`-Report`, which `rig.py` gives ([reports.md](reports.md#names)), or `<UTC stamp>-<machine>` |
+| `kernel`, `agent_status`, `agent_warnings` | Linux only: `uname`, the LSMs and C library; every `agent status` line; every WARN/ERROR line the agents logged, colors stripped |
+| `os_build` | Windows only: the OS version and architecture |
+| `build` | Every `key=value` of `build-info` |
+| `outcome` | `ran`, `skipped` (with `skip_reason`, the unmet need) or `agent-did-not-start` |
+| `sidecar` | The sidecar's text as the guest had it; `null` for a Windows scenario without one, which then has `catalog_expect`, the catalog's `expect` cell |
+| `alerts` | The snapshot's lines, as the agent wrote them |
+| `script_failures` | The script's own first five FAIL/ERROR lines |
+
+Run by hand in a guest, a runner leaves the run file and prints its path. `python3 rig.py
+judge <run.json>` prints the report it would give and exits 1 when a scenario FAILed or
+ERRORed; it needs only Python, so it works in the guest from `/synthaea/rig`, or on the host
+after copying the file out.
+
+### Why it is built this way
+
+- **One judge.** Each runner used to judge and render on its own, in bash and in PowerShell
+  5.1. The two were held together by tests of their sidecar parsing only, and drifted anyway
+  where nothing tested them: the Windows report wrote `x` for `×`, listed no follow-ups and
+  no catalog notes, and phrased a failure as `fired 2 times, needs >= 3`. Now there is one
+  definition of each verdict, the README's results table as [`judge.py`](../tools/judge.py)
+  applies it, and one renderer, for both guests.
+- **On the host, in Python.** The judge is tested by plain unit tests on any host
+  ([testing.md](testing.md#unit-tests)), golden reports included, instead of through a
+  test mode of a guest script. A guest needs no Python for it.
+- **The run file carries its sidecars.** The verdict depends on the run file alone, never on
+  the host's checkout at judging time, so a run judged again later, or on another host,
+  gets the same verdict.
 
 ## Judging
 
-[`judge SNAPSHOT SIDECAR RC`](../runner/run-scenarios.sh) reads only the alert snapshot and
-the sidecar, so it can be tested without a VM. It counts alerts per `technique` value in the
-NDJSON snapshot (a missing snapshot counts as no alert), then:
+[`judge_scenario`](../tools/judge.py) reads what the runner recorded and nothing else. It
+counts alerts per `technique` value in the snapshot (every `"technique":"..."` of a line,
+as the runners always counted), then:
 
-1. For each expectation, the count must be between `min_count` and `min_count + tolerance`.
+1. A skipped scenario is **SKIP**, with its reason; one whose agent did not start is
+   **ERROR** ("agent did not start", with the log's path).
+2. For each expectation, the count must be between `min_count` and `min_count + tolerance`.
    Any miss makes the result **FAIL**, with the reason (`T1059.004 fired 6×, allows ≤3`).
-2. Otherwise, a non-zero script exit makes it **ERROR** (`script exited 1`).
-3. Otherwise, any technique that fired and is not expected makes it **UNEXPECTED**.
-4. Otherwise **PASS**.
+3. Otherwise, a non-zero script exit makes it **ERROR** (`script exited 1`).
+4. Otherwise, any technique that fired and is not expected makes it **UNEXPECTED**.
+5. Otherwise **PASS**.
 
-A FAIL with a non-zero script exit also notes the exit code. `fired` lists the expected
-techniques in sidecar order, with a count of 0 for one that never fired; `unexpected` and
-`follow_ups` are sorted by technique.
+A FAIL with a non-zero script exit also notes the exit code, and after a non-zero exit the
+script's own FAIL/ERROR lines follow the reason. `fired` lists the expected techniques in
+sidecar order, with a count of 0 for one that never fired; `unexpected` and `follow_ups` are
+sorted by technique.
 
 **Follow-ups.** The agent adds a `RESPONSE-ESCALATE` record on top of detections when it
 escalates a process. It accompanies most scenarios and is not a detection in its own right,
 so it is listed apart as a follow-up and never judged, unless a sidecar expects it, in which
 case it is counted like any other technique. The follow-up list is `FOLLOW_UPS` in the
-runner.
+judge.
 
-`--judge` prints five `key=value` lines, the same format as the `verdict` file:
+[`tests/judge/`](../tests/judge/) states the verdict of each case as five `key=value` lines
+([testing.md](testing.md#fixtures)):
 
 ```text
 status=UNEXPECTED
@@ -179,6 +256,9 @@ unexpected=BAYES ×1, T9999 ×2
 follow_ups=RESPONSE-ESCALATE ×4
 detail=
 ```
+
+`rig.py run` exits 1 when a scenario FAILed or ERRORed, 0 otherwise, and with the runner's
+own code when the runner failed.
 
 ## Runner options
 
@@ -194,9 +274,8 @@ bash /synthaea/rig/runner/run-scenarios.sh [options] [scenario ...]
 | `--check` | Validate the catalog against the scenarios directory, run nothing |
 | `--expectations FILE` | Print the expectations of a sidecar, run nothing |
 | `--catalog-rows FILE` | Print each row of a runner catalog as read, run nothing |
-| `--judge SNAPSHOT SIDECAR RC` | Print the verdict on an alert snapshot, run nothing |
-| `--machine NAME` | The machine name in the report (default: the hostname without `synthaea-`) |
-| `--report NAME` | The report's file name without `.md`, which `rig.py` gives ([reports.md](reports.md#names)); default `<UTC stamp>-<machine>`, unique per run |
+| `--machine NAME` | The machine name in the run file (default: the hostname without `synthaea-`) |
+| `--report NAME` | The report's name, recorded in the run file, which `rig.py` gives ([reports.md](reports.md#names)); default `<UTC stamp>-<machine>`, unique per run |
 | `--scenarios DIR` | The scenarios directory (default: `$SYNTHAEA_ROOT/scenarios/scenarios`) |
 
 The read-only modes work on any host with bash, which is how `rig.py check` uses them. The
@@ -208,19 +287,20 @@ Everything a run produced stays in the guest under `~/synthaea-rig/runs/<UTC sta
 
 ```text
 runs/20261108T183855Z/
+├── run.json                    the run file: what the host judges
 ├── status.txt                  agent status at the start of the run
 └── <scenario>/
     ├── content/rules/          the Sigma and YARA content this agent loaded
     ├── agent.log               the agent's output
     ├── alerts.ndjson           alerts, as the agent wrote them (including after the stop)
-    ├── alerts.snapshot.ndjson  alerts at the snapshot, what was judged
+    ├── alerts.snapshot.ndjson  alerts at the snapshot, what is judged
     ├── events.jsonl            every normalized event
     ├── scenario.log            the script's output
-    └── verdict                 the judge's five lines
+    └── result.json             this scenario's record in the run file
 ```
 
-The report is written to `~/synthaea-rig/reports/<name>.md`, `<name>` being `--report`'s
-([reports.md](reports.md#names)), and its path printed as `REPORT: <path>`, which `rig.py` uses to fetch it ([reports.md](reports.md)).
+The runner prints the run file's path as `RESULTS: <path>`; `rig.py` reads the file back,
+judges it and writes `reports/<name>.md` on the host ([reports.md](reports.md)).
 
 ## Adding a scenario
 
@@ -229,7 +309,7 @@ The report is written to `~/synthaea-rig/reports/<name>.md`, `<name>` being `--r
 2. Add a row to `runner/scenarios.conf` (Windows: `runner/scenarios-windows.conf`). Choose
    `default` only if the scenario is safe on a disposable VM and needs nothing the runner
    does not set up.
-3. Run `python3 rig.py check`. If the sidecar uses a shape the runners must learn, add a
+3. Run `python3 rig.py check`. If the sidecar uses a shape the readers must learn, add a
    fixture to `tests/sidecars/`; if it needs a new verdict rule, add a case to `tests/judge/`
    ([testing.md](testing.md#fixtures)).
 4. Run it on a VM: `python3 rig.py run <machine> <name>`. The report says PASS, or why not.
