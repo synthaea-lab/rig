@@ -79,9 +79,11 @@ class BashWriter(unittest.TestCase):
     """runner/lib/json.sh, as run-scenarios.sh calls it."""
 
     def bash(self, script: str, stdin: str = "") -> object:
+        # Bytes, not text: on a Windows host Python would write every "\n" as "\r\n", which no
+        # Linux guest, where the runner runs, ever hands it.
         done = subprocess.run([shutil.which("bash"), "-c", f". runner/lib/json.sh; {script}"], cwd=RIG, check=True,
-                              input=stdin, capture_output=True, encoding="utf-8", env={"LC_ALL": "C.UTF-8"})
-        return json.loads(done.stdout)
+                              input=stdin.encode("utf-8"), capture_output=True, env={"LC_ALL": "C.UTF-8"})
+        return json.loads(done.stdout.decode("utf-8"))
 
     def test_a_string_keeps_quotes_backslashes_tabs_newlines_and_utf8(self) -> None:
         text = 'C:\\a "b"\t— c\nd'
