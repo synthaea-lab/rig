@@ -1,0 +1,19 @@
+# A sidecar fixture for `python rig.py check`: both runners must read what the `# reads:` lines state.
+# reads: T1001|0|1
+# reads: T1002|0|0
+# reads: T1003|1|0
+# reads: T1004|1|0
+# A quoted or empty min_count reads as 0 (the awk `+0` and the judge's leading_number agree),
+# and a second expected_detections block is read on too. No real sidecar is written this way;
+# this pins the shapes the bash parser and the host judge agree on, so neither drifts.
+name: edge-counts
+expected_detections:
+  - technique: T1001
+    min_count: "2"   # quoted: both read 0, not 2
+    tolerance: 1
+  - technique: T1002
+    min_count:       # empty: both read 0
+other: x
+expected_detections:
+  - technique: T1003
+  - technique: T1004

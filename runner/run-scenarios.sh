@@ -123,8 +123,11 @@ load_catalog "$CATALOG"
 
 # Prints `technique|min_count|tolerance` per expected detection of a sidecar. The sidecars
 # keep to the documented shape (synthaea-lab/scenarios README), which is all this reads.
+# This must read a sidecar as the host judge does (tools/judge.py sidecar_expectations),
+# which `python rig.py check` holds it to; tests/sidecars/ pins the shapes they agree on.
 expectations() {
   awk '
+    { sub(/\r$/, "") }   # a CRLF sidecar: a trailing CR is a line ending, not data (as the judge drops it)
     /^expected_detections:/ { inb = 1; next }
     inb && /^[^ \t#-]/      { inb = 0 }
     inb {
