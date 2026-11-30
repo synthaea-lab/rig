@@ -27,12 +27,14 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from tools import lab_console
 from tools.judge import Verdict, judge_alerts, judge_scenario, run_failed, sidecar_expectations
 from tools.report import console_summary, render_report
 from tools.riglib import (
@@ -449,14 +451,36 @@ def report_name(name: str, scenarios: list[str], day: date) -> str:
     return full + PARTIAL_REPORT_SUFFIX if scenarios else full
 
 
-def run_command(name: str, guest: Guest, source: str, report: str, scenarios: list[str]) -> list[str]:
-    """The vagrant arguments that run `scenarios` (default: the catalog's) in the guest, for
-    the report named `report` (report_name()); `source` is source_info()."""
+@dataclass(frozen=True)
+class ConsoleLink:
+    """Where a guest's agent uploads to during a run: the lab console's proxy, as the guest
+    reaches it, and the guest directory holding its CA and the machine's certificate."""
+
+    url: str
+    certs: str
+
+
+@dataclass(frozen=True)
+class RunPlan:
+    """What a run is: what the sources are (source_info()), the report's name (report_name()),
+    the scenarios (none: the catalog's defaults), and the lab console the agents upload to."""
+
+    source: str
+    report: str
+    scenarios: list[str]
+    console: ConsoleLink | None = None
+
+
+def run_command(name: str, guest: Guest, plan: RunPlan) -> list[str]:
+    """The vagrant arguments that run `plan` in machine `name`."""
+    source, report, scenarios, console = plan.source, plan.report, plan.scenarios, plan.console
     if guest.windows:
+        link = [Flag("-Console"), console.url, Flag("-ConsoleCerts"), console.certs] if console else []
         return guest.shell(name, guest.invoke("runner/run-scenarios.ps1", Flag("-Machine"), name,
-                                              Flag("-Source"), source, Flag("-Report"), report, *scenarios))
+                                              Flag("-Source"), source, Flag("-Report"), report, *link, *scenarios))
+    link = [Flag("--console"), console.url, console.certs] if console else []
     return guest.shell(name, guest.invoke("runner/run-scenarios.sh", Flag("--machine"), name,
-                                          Flag("--report"), report, *scenarios,
+                                          Flag("--report"), report, *link, *scenarios,
                                           env={"SYNTHAEA_SOURCE": source}))
 
 
@@ -483,18 +507,88 @@ def cmd_build(name: str, options: LinuxBuildOptions, dry_run: bool = False) -> N
 RESULTS_LINE = "RESULTS: "
 
 
-def cmd_run(name: str, scenarios: list[str], dry_run: bool = False) -> int:
+def cmd_run(name: str, scenarios: list[str], dry_run: bool = False, console: bool = False) -> int:
     """Runs the scenarios in the guest, which collects; then judges the run file it wrote and
     writes the report here. Exits with the runner's code when it failed, else 1 when a
-    scenario FAILed or ERRORed."""
+    scenario FAILed or ERRORed. With `console`, the guest's agents upload to the lab console
+    while they run, and the console groups their detections into cases as they come."""
     target = machine(name)
     guest = Guest.of(target)
     need_siblings()
-    args = run_command(name, guest, source_info(), report_name(name, scenarios, date.today()), scenarios)
+    report = report_name(name, scenarios, date.today())
     if dry_run:
-        print_dry_run(args)
+        link = ConsoleLink(f"https://<host>:{lab_console.PROXY_PORT}", GUEST_CONSOLE_CERTS[guest.os]) if console else None
+        print_dry_run(run_command(name, guest, RunPlan(source_info(), report, scenarios, link)))
         return 0
     sync(target)
+    if not console:
+        return collect_run(name, guest, run_command(name, guest, RunPlan(source_info(), report, scenarios)))
+    state = lab_console.up()
+    print(lab_console.describe(state), flush=True)
+    link = connect_guest(target, guest, state)
+    with ConsoleGrouping(state):
+        return collect_run(name, guest, run_command(name, guest, RunPlan(source_info(), report, scenarios, link)))
+
+
+# Where a guest keeps the lab console's CA and its client certificate during a run.
+GUEST_CONSOLE_CERTS = {"linux": "/tmp/synthaea-console-certs", "windows": "C:\\synthaea-rig\\console-certs"}
+
+
+def connect_guest(target: Machine, guest: Guest, state: lab_console.ConsoleState) -> ConsoleLink:
+    """Enrolls the machine in the lab console, puts its certificates in the guest, and says
+    where the guest reaches the console: its default gateway, which is this host."""
+    certs = lab_console.enroll(state, target.name)
+    remote = GUEST_CONSOLE_CERTS[guest.os]
+    if guest.windows:
+        vagrant_run(*guest.shell(target.name, guest.command("Remove-Item", Flag("-Recurse"), Flag("-Force"),
+                                                            Flag("-ErrorAction"), "SilentlyContinue", remote)))
+    else:
+        vagrant_run(*guest.shell(target.name, f"rm -rf {remote}"))
+    vagrant_run("upload", str(certs), remote, target.name)
+    if not guest.windows:
+        vagrant_run(*guest.shell(target.name, f"chmod 700 {remote} && chmod 600 {remote}/client.key"))
+    return ConsoleLink(f"https://{guest_gateway(target.name, guest)}:{lab_console.PROXY_PORT}", remote)
+
+
+def guest_gateway(name: str, guest: Guest) -> str:
+    """The guest's default gateway: the address it reaches this host by."""
+    if guest.windows:
+        command = "(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).NextHop"
+        answer = vagrant_capture(*guest.shell(name, command)).stdout.strip()
+    else:
+        answer = lab_console.gateway_from_route(vagrant_capture(*guest.shell(name, "ip route show default")).stdout) or ""
+    if not answer:
+        raise RigError(f"could not find {name}'s default gateway, the address it reaches the lab console by")
+    return answer.splitlines()[-1].strip()
+
+
+class ConsoleGrouping:
+    """While a run lasts, asks the lab console to group the new detections into cases every few
+    seconds, so a case and its story grow live; once more when the run ends."""
+
+    INTERVAL_S = 10
+
+    def __init__(self, state: lab_console.ConsoleState) -> None:
+        self.state = state
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+
+    def _loop(self) -> None:
+        while not self.stop.wait(self.INTERVAL_S):
+            lab_console.group_detections(self.state)
+
+    def __enter__(self) -> ConsoleGrouping:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop.set()
+        self.thread.join()
+        lab_console.group_detections(self.state)
+
+
+def collect_run(name: str, guest: Guest, args: list[str]) -> int:
+    """Runs the guest command `args`, then fetches, judges and reports the run file it wrote."""
     results = ""
 
     def note_results(line: str) -> None:
@@ -514,6 +608,19 @@ def cmd_run(name: str, scenarios: list[str], dry_run: bool = False) -> int:
     print("\n".join(console_summary(run, verdicts)))
     print(f"report: {report}")
     return rc or judged_exit_code(verdicts)
+
+
+def cmd_console(action: str) -> None:
+    """Starts, stops or describes the lab console (docs/lab-console.md)."""
+    if action == "down":
+        lab_console.down()
+        print("lab console stopped (its database volume is kept)")
+        return
+    if action == "up":
+        print(lab_console.describe(lab_console.up()))
+        return
+    running = lab_console.console_pid() is not None
+    print(lab_console.describe(lab_console.load_state()) if running else "lab console: not running (python rig.py console up)")
 
 
 def fetch_results(name: str, guest: Guest, path: str) -> str:
@@ -894,6 +1001,9 @@ def main() -> int:
     p.add_argument("machine")
     p.add_argument("scenarios", nargs="*", help="default: every default scenario of runner/scenarios.conf")
     p.add_argument("--dry-run", action="store_true", help="print the guest command instead of syncing and running it")
+    p.add_argument("--console", action="store_true",
+                   help="the agents upload to the lab console while they run (docs/lab-console.md)")
+    sub.add_parser("console").add_argument("action", choices=["up", "down", "status"])
     sub.add_parser("judge").add_argument("run_file", help="a run.json from a runner's run directory")
     sub.add_parser("report").add_argument("machine", nargs="?")
     p = sub.add_parser("down")
@@ -906,7 +1016,8 @@ def main() -> int:
         "list": cmd_list,
         "up": lambda: cmd_up(args.machine),
         "build": lambda: cmd_build(args.machine, LinuxBuildOptions(args.offline, args.ort, args.ort_compat), args.dry_run),
-        "run": lambda: cmd_run(args.machine, args.scenarios, args.dry_run),
+        "run": lambda: cmd_run(args.machine, args.scenarios, args.dry_run, args.console),
+        "console": lambda: cmd_console(args.action),
         "judge": lambda: cmd_judge(args.run_file),
         "report": lambda: cmd_report(args.machine),
         "down": lambda: cmd_down(args.machine, args.destroy),

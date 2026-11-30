@@ -129,9 +129,10 @@ one scenario into the next. [`run_one`](../runner/run-scenarios.sh):
      --alerts <run>/<name>/alerts.ndjson --events <run>/<name>/events.jsonl [agent_flags]
    ```
 
-   `--standalone` keeps the agent off any control plane. The agent creates the alert and event
-   files itself: a root process cannot open a file another user pre-created in a sticky
-   directory under `fs.protected_regular`.
+   `--standalone` keeps the agent off any control plane; with `--console` (`rig.py run
+   --console`) the agent connects to the lab console instead ([lab-console.md](lab-console.md)).
+   The agent creates the alert and event files itself: a root process cannot open a file
+   another user pre-created in a sticky directory under `fs.protected_regular`.
 4. **Readiness** (`start_agent`). Waits up to 90 s for `sensor-linux: listening` in `agent.log`. If the agent
    exits or the line never comes, the scenario is an ERROR ("agent did not start"). Then waits
    one more second.

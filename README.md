@@ -123,6 +123,8 @@ incremental.
 | `up <machine>` | `vagrant up` with the host's provider; the first boot runs the provisioners |
 | `build <machine> [--offline] [--ort auto\|prebuilt\|static] [--ort-compat]` | Syncs the checkouts, builds the agent in the guest, checks that the toolchain would embed the eBPF probes, installs a default `/etc/synthaea/agent.toml` if none exists, and runs `agent status`, which passes every eBPF program through the kernel verifier |
 | `run <machine> [scenario ...]` | Re-syncs, then runs each scenario (default: every safe, self-contained one) against a fresh standalone agent, judges the run on the host and writes the report to `reports/`. Exits non-zero when a scenario fails or errors |
+| `run <machine> --console [scenario ...]` | The same, with each agent connected to the lab console, so the detections show on the console as they fire ([docs/lab-console.md](docs/lab-console.md)) |
+| `console up\|down\|status` | Starts, stops or describes the lab console: the server's console on this host, for the lab agents to upload to |
 | `judge <run.json>` | Prints the report of a run file a runner wrote, such as one run by hand in a guest; exits 1 when a scenario fails or errors |
 | `report [machine]` | Prints the newest report, of one machine if given |
 | `down <machine> [--destroy]` | Halts the VM, or deletes it |
@@ -232,6 +234,7 @@ an hour and 1 GB and needs CMake 3.28 or later.
   Windows guests
 - [docs/provisioning.md](docs/provisioning.md): the in-guest scripts
 - [docs/offline-builds.md](docs/offline-builds.md): offline build bundles
+- [docs/lab-console.md](docs/lab-console.md): watching a run live on the server's console
 - [docs/troubleshooting.md](docs/troubleshooting.md): common failures and their fixes
 - [Synthaea documentation](https://www.synthaea.com/en/docs/overview): the project as a whole
 
