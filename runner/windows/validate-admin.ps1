@@ -123,6 +123,10 @@ $KernelProcessMaskPrefix = "synthaea-kp-mask-"
 $Results = New-Object System.Collections.ArrayList
 # Every agent a phase starts, so the cleanup stops any a failing phase left running.
 $LabAgents = New-Object System.Collections.ArrayList
+# Every lab directory a phase creates, so the cleanup removes it. An ArrayList, like
+# $LabAgents and $Results, so a phase function registers its directory by mutating this
+# shared list (Register-LabDir) rather than rebinding script state.
+$LabDirs = New-Object System.Collections.ArrayList
 $MaskTestSession = $null
 $MaskTestNeedsCleanup = $false
 
@@ -216,6 +220,11 @@ function Start-PhaseAgent([string]$Tag) {
     $agent = Start-LabAgent -AgentExe $AgentExe -Config $ConfigPath -Dir $dir
     [void]$LabAgents.Add($agent)
     $agent
+}
+
+function Register-LabDir([string]$Dir) {
+    # Records a lab directory a phase created, so the cleanup removes it.
+    [void]$LabDirs.Add($Dir)
 }
 
 function Get-AgentLog($Agent) {
@@ -407,6 +416,213 @@ function Invoke-RootCausePhase([int[]]$ProbeCounts) {
     foreach ($n in $ProbeCounts) { Invoke-RootCauseProbe $n }
 }
 
+function Invoke-LongPathPhase {
+    # C. #489: one FileQuarantine per file, no 8.3 short path in the events or the T1105 alert.
+    Write-Section "C. #489 8.3 short paths"
+    $fso = New-Object -ComObject Scripting.FileSystemObject
+    $labDir = Join-Path $env:TEMP ("synthaea 489 lab " + (Get-Random -Maximum 99999))
+    New-Item -ItemType Directory -Path $labDir | Out-Null
+    Register-LabDir $labDir
+    $shortDir = $fso.GetFolder($labDir).ShortPath
+    if ($shortDir -eq $labDir -or $shortDir -notmatch "~") {
+        Add-Result "#489" "SKIP" "the volume generates no 8.3 names for $labDir (fsutil 8dot3name)"
+    } else {
+        $agent = Start-PhaseAgent "C-long-path"
+        if (-not (Wait-AgentEvents $agent)) { throw "the agent produced no events in 30s; see $($agent.Dir)" }
+        for ($i = 1; $i -le $MarkCount; $i++) {
+            $long = Join-Path $labDir ("marked long name {0:D2}.exe" -f $i)
+            [IO.File]::WriteAllBytes($long, [byte[]](0x4D, 0x5A))
+            $short = $fso.GetFile($long).ShortPath
+            $zone = "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://example.test/lab489/$i.exe`r`n"
+            # The same mark through both forms: #489 saw exactly this pair as two files.
+            Set-Content -LiteralPath $short -Stream Zone.Identifier -Value $zone -Encoding Ascii
+            Set-Content -LiteralPath $long -Stream Zone.Identifier -Value $zone -Encoding Ascii
+            Start-Sleep -Milliseconds 200
+        }
+        $dlLeaf = "downloaded-long-name-489.exe"
+        Invoke-Native curl.exe @("-s", "-S", "-o", (Join-Path $shortDir $dlLeaf), "file:///C:/Windows/System32/whoami.exe")
+        & (Join-Path $labDir $dlLeaf) | Out-Null
+        Start-Sleep -Seconds 8
+        Stop-LabAgent $agent
+
+        $labLeaf = Split-Path $labDir -Leaf
+        $shortLeaf = Split-Path $shortDir -Leaf
+        $events = @(Get-EventsNaming $agent @($labLeaf, $shortLeaf) |
+            Where-Object { $_.path -and ($_.path.IndexOf($labLeaf, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $_.path.IndexOf($shortLeaf, [StringComparison]::OrdinalIgnoreCase) -ge 0) })
+        $marks = @($events | Where-Object { $_.type -eq "file_quarantine" })
+        $shortForm = @($events | Where-Object { $_.path -match "~" })
+        if ($marks.Count -eq $MarkCount) {
+            Add-Result "#489 one FileQuarantine per file" "PASS" "$($marks.Count) for $MarkCount files, each marked through both forms"
+        } else {
+            Add-Result "#489 one FileQuarantine per file" "FAIL" "$($marks.Count) for $MarkCount files"
+        }
+        if ($shortForm.Count -eq 0) {
+            Add-Result "#489 no short-form path in events" "PASS" "$($events.Count) events under the lab dir, all long-form"
+        } else {
+            Add-Result "#489 no short-form path in events" "FAIL" "$($shortForm.Count)/$($events.Count), e.g. $($shortForm[0].type) $($shortForm[0].path)"
+        }
+        $t1105 = @(Get-Alerts $agent | Where-Object { $_.technique -eq "T1105" -and $_.message -match [regex]::Escape($dlLeaf) })
+        if ($t1105.Count -eq 0) {
+            Add-Result "#489 T1105 alert quotes the long path" "FAIL" "no T1105 alert for $dlLeaf"
+        } elseif (@($t1105 | Where-Object { $_.message -match "~" }).Count -gt 0) {
+            Add-Result "#489 T1105 alert quotes the long path" "FAIL" $t1105[0].message
+        } else {
+            Add-Result "#489 T1105 alert quotes the long path" "PASS" $t1105[0].message
+        }
+    }
+}
+
+function Invoke-MarkRemovalTracePhase {
+    # D. #442 point 2: a raw Kernel-File trace of what a mark removal produces.
+    Write-Section "D. #442 mark removal (raw Kernel-File trace)"
+    $labDir = Join-Path $env:TEMP ("synthaea442lab" + (Get-Random -Maximum 99999))
+    New-Item -ItemType Directory -Path $labDir | Out-Null
+    Register-LabDir $labDir
+    $zone = "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://example.test/lab442.exe`r`n"
+    $viaUnblock = Join-Path $labDir "unblockfile442.exe"
+    $viaStream = Join-Path $labDir "removestream442.exe"
+    foreach ($f in @($viaUnblock, $viaStream)) {
+        [IO.File]::WriteAllBytes($f, [byte[]](0x4D, 0x5A))
+        Set-Content -LiteralPath $f -Stream Zone.Identifier -Value $zone -Encoding Ascii
+    }
+    $etl = Join-Path $OutDir "D-mark-removal.etl"
+    $session = "${CapturePrefix}capture"
+    # FILENAME | FILEIO | CREATE | DELETE_PATH | RENAME_SETLINK_PATH | CREATE_NEW_FILE
+    Invoke-Native logman.exe @("start", $session, "-p", "{$($AgentProviders['Kernel-File'])}", "0x1CB0", "0x5", "-o", $etl, "-ets")
+    try {
+        Start-Sleep -Seconds 1
+        Unblock-File -LiteralPath $viaUnblock
+        Remove-Item -LiteralPath $viaStream -Stream Zone.Identifier
+        Start-Sleep -Seconds 2
+    } finally {
+        Invoke-NativeCleanup "ETW session $session" logman.exe @("stop", $session, "-ets")
+    }
+    $rows = @(Get-WinEvent -Path $etl -Oldest -ErrorAction SilentlyContinue | ForEach-Object {
+        $values = @($_.Properties | ForEach-Object { "$($_.Value)" })
+        $joined = $values -join " | "
+        if ($joined -match "unblockfile442|removestream442") {
+            [pscustomobject]@{
+                Time = $_.TimeCreated.ToString("HH:mm:ss.fff"); Id = $_.Id; Opcode = $_.Opcode
+                Task = $_.TaskDisplayName; Pid = $_.ProcessId; Fields = $joined
+            }
+        }
+    })
+    $csv = Join-Path $OutDir "D-mark-removal.csv"
+    $rows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
+    $byId = ($rows | Group-Object Id, Task | Sort-Object Name | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join "; "
+    Add-Result "#442 events naming the marked files" "INFO" "$($rows.Count) rows ($byId) -> $csv"
+    $streamRows = @($rows | Where-Object { $_.Fields -match "Zone\.Identifier" })
+    Add-Result "#442 events naming the Zone.Identifier stream" "INFO" (($streamRows | Group-Object Id, Task | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join "; ")
+}
+
+function Invoke-MarkRemovalE2EPhase {
+    # E. #442 end to end: a removed mark, then the exec, judged by the agent.
+    Write-Section "E. #442 mark removal through the agent"
+    $labDir = Join-Path $env:TEMP ("synthaea442e2e" + (Get-Random -Maximum 99999))
+    New-Item -ItemType Directory -Path $labDir | Out-Null
+    Register-LabDir $labDir
+    $zone = "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://example.test/lab442/run.exe`r`n"
+    # A real image, so the exec after the removal is a real process start.
+    $viaUnblock = Join-Path $labDir "unblocked442.exe"
+    $viaStream = Join-Path $labDir "streamremoved442.exe"
+    $agent = Start-PhaseAgent "E-mark-removal"
+    if (-not (Wait-AgentEvents $agent)) { throw "the agent produced no events in 30s; see $($agent.Dir)" }
+    foreach ($f in @($viaUnblock, $viaStream)) {
+        Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $f
+        Set-Content -LiteralPath $f -Stream Zone.Identifier -Value $zone -Encoding Ascii
+    }
+    Start-Sleep -Seconds 2
+    Unblock-File -LiteralPath $viaUnblock
+    Remove-Item -LiteralPath $viaStream -Stream Zone.Identifier
+    Start-Sleep -Seconds 1
+    foreach ($f in @($viaUnblock, $viaStream)) { & $f | Out-Null }
+    Start-Sleep -Seconds 8
+    Stop-LabAgent $agent
+
+    $alerts = @(Get-Alerts $agent | Where-Object { $_.technique -eq "T1553.005" })
+    foreach ($f in @($viaUnblock, $viaStream)) {
+        $leaf = Split-Path $f -Leaf
+        $deletes = @(Get-EventsNaming $agent @($leaf) |
+            Where-Object { $_.type -eq "file_delete" -and $_.path -match "Zone\.Identifier" })
+        if ($deletes.Count -gt 0) {
+            Add-Result "#442 FileDelete of the stream ($leaf)" "PASS" "$($deletes.Count) event(s), e.g. $($deletes[0].comm) $($deletes[0].path)"
+        } else {
+            Add-Result "#442 FileDelete of the stream ($leaf)" "FAIL" "no file_delete naming $leaf`:Zone.Identifier; see phase D's CSV for what Kernel-File reported"
+        }
+        $hit = @($alerts | Where-Object { $_.message -match [regex]::Escape($leaf) })
+        if ($hit.Count -eq 1) {
+            Add-Result "#442 T1553.005 on exec ($leaf)" "PASS" $hit[0].message
+        } else {
+            Add-Result "#442 T1553.005 on exec ($leaf)" "FAIL" "$($hit.Count) T1553.005 alert(s) for $leaf (expected 1)"
+        }
+    }
+}
+
+function Invoke-KernelFileMaskPhase {
+    # F. #708: which event IDs the Kernel-File keyword mask delivers.
+    Write-Section "F. #708 Kernel-File keyword mask"
+    $hadKernelFileMask = Test-Path Env:SYNTHAEA_KERNEL_FILE_MASK
+    $previousKernelFileMask = $env:SYNTHAEA_KERNEL_FILE_MASK
+    Push-Location $AgentDir
+    try {
+        $positive = Invoke-KernelFileMaskTest "0x1480"
+        $positiveTail = (($positive.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
+        if ($positive.ExitCode -eq 0) {
+            Add-Result "#708 0x1480 emits only Kernel-File IDs 12, 26, 30" "PASS" "real ETW session; create/write/rename/delete observed; $positiveTail"
+        } else {
+            Add-Result "#708 0x1480 emits only Kernel-File IDs 12, 26, 30" "FAIL" "cargo test exit $($positive.ExitCode); $positiveTail"
+        }
+
+        $negative = Invoke-KernelFileMaskTest "0x1E80"
+        $negativeTail = (($negative.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
+        if ($negative.ExitCode -ne 0 -and $negative.Output -match "mask validation failed: unexpected Kernel-File IDs") {
+            Add-Result "#708 bad mask 0x1E80 is rejected by the same assertion" "PASS" "the test saw Kernel-File IDs outside 12, 26, 30 under the wider mask, as expected; $negativeTail"
+        } else {
+            Add-Result "#708 bad mask 0x1E80 is rejected by the same assertion" "FAIL" "exit $($negative.ExitCode), expected the failure 'unexpected Kernel-File IDs' (a 'missing' failure or a session problem does not prove the bad mask lets extra IDs through); $negativeTail"
+        }
+    } finally {
+        Pop-Location
+        if ($hadKernelFileMask) {
+            $env:SYNTHAEA_KERNEL_FILE_MASK = $previousKernelFileMask
+        } else {
+            Remove-Item Env:SYNTHAEA_KERNEL_FILE_MASK -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Invoke-KernelProcessMaskPhase {
+    # G. #726: which event IDs the Kernel-Process keyword mask delivers.
+    Write-Section "G. #726 Kernel-Process keyword mask"
+    $hadKernelProcessMask = Test-Path Env:SYNTHAEA_KERNEL_PROCESS_MASK
+    $previousKernelProcessMask = $env:SYNTHAEA_KERNEL_PROCESS_MASK
+    Push-Location $AgentDir
+    try {
+        $positive = Invoke-KernelProcessMaskTest "0x50"
+        $positiveTail = (($positive.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
+        if ($positive.ExitCode -eq 0) {
+            Add-Result "#726 0x50 delivers process start/stop and image load, no thread events" "PASS" "real ETW session; child process and own threads; $positiveTail"
+        } else {
+            Add-Result "#726 0x50 delivers process start/stop and image load, no thread events" "FAIL" "cargo test exit $($positive.ExitCode); $positiveTail"
+        }
+
+        $negative = Invoke-KernelProcessMaskTest "0x70"
+        $negativeTail = (($negative.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
+        if ($negative.ExitCode -ne 0 -and $negative.Output -match "mask validation failed: unexpected Kernel-Process thread IDs") {
+            Add-Result "#726 mask 0x70 (adds THREAD) is rejected by the same assertion" "PASS" "thread events 3/4 arrived under the wider mask, as expected; $negativeTail"
+        } else {
+            Add-Result "#726 mask 0x70 (adds THREAD) is rejected by the same assertion" "FAIL" "exit $($negative.ExitCode), expected the failure 'unexpected Kernel-Process thread IDs' (a 'missing' failure or a session problem does not prove that the wider mask lets thread events through); $negativeTail"
+        }
+    } finally {
+        Pop-Location
+        if ($hadKernelProcessMask) {
+            $env:SYNTHAEA_KERNEL_PROCESS_MASK = $previousKernelProcessMask
+        } else {
+            Remove-Item Env:SYNTHAEA_KERNEL_PROCESS_MASK -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 # -- Setup -------------------------------------------------------------------
 
 Assert-RigAdministrator -Reason "the ETW kernel providers need Administrator"
@@ -430,7 +646,6 @@ if ($needsAgent) {
 }
 Write-Host "output: $OutDir"
 
-$LabDirs = @()
 try {
     $preexisting = @(Get-EtsSessions $AgentPrefix)
     Add-Result "pre-existing wtrace- sessions" "INFO" "$($preexisting.Count) before the run: $($preexisting -join ', ')"
@@ -439,213 +654,11 @@ try {
 
     if (-not $SkipOrphans) { Invoke-SweepPhase }
     if (-not $SkipRootCause) { Invoke-RootCausePhase -ProbeCounts $ProbeCounts }
-
-    # -- C. #489: one file, one path --------------------------------------
-    if (-not $SkipLongPath) {
-        Write-Section "C. #489 8.3 short paths"
-        $fso = New-Object -ComObject Scripting.FileSystemObject
-        $labDir = Join-Path $env:TEMP ("synthaea 489 lab " + (Get-Random -Maximum 99999))
-        New-Item -ItemType Directory -Path $labDir | Out-Null
-        $LabDirs += $labDir
-        $shortDir = $fso.GetFolder($labDir).ShortPath
-        if ($shortDir -eq $labDir -or $shortDir -notmatch "~") {
-            Add-Result "#489" "SKIP" "the volume generates no 8.3 names for $labDir (fsutil 8dot3name)"
-        } else {
-            $agent = Start-PhaseAgent "C-long-path"
-            if (-not (Wait-AgentEvents $agent)) { throw "the agent produced no events in 30s; see $($agent.Dir)" }
-            for ($i = 1; $i -le $MarkCount; $i++) {
-                $long = Join-Path $labDir ("marked long name {0:D2}.exe" -f $i)
-                [IO.File]::WriteAllBytes($long, [byte[]](0x4D, 0x5A))
-                $short = $fso.GetFile($long).ShortPath
-                $zone = "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://example.test/lab489/$i.exe`r`n"
-                # The same mark through both forms: #489 saw exactly this pair as two files.
-                Set-Content -LiteralPath $short -Stream Zone.Identifier -Value $zone -Encoding Ascii
-                Set-Content -LiteralPath $long -Stream Zone.Identifier -Value $zone -Encoding Ascii
-                Start-Sleep -Milliseconds 200
-            }
-            $dlLeaf = "downloaded-long-name-489.exe"
-            Invoke-Native curl.exe @("-s", "-S", "-o", (Join-Path $shortDir $dlLeaf), "file:///C:/Windows/System32/whoami.exe")
-            & (Join-Path $labDir $dlLeaf) | Out-Null
-            Start-Sleep -Seconds 8
-            Stop-LabAgent $agent
-
-            $labLeaf = Split-Path $labDir -Leaf
-            $shortLeaf = Split-Path $shortDir -Leaf
-            $events = @(Get-EventsNaming $agent @($labLeaf, $shortLeaf) |
-                Where-Object { $_.path -and ($_.path.IndexOf($labLeaf, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-                    $_.path.IndexOf($shortLeaf, [StringComparison]::OrdinalIgnoreCase) -ge 0) })
-            $marks = @($events | Where-Object { $_.type -eq "file_quarantine" })
-            $shortForm = @($events | Where-Object { $_.path -match "~" })
-            if ($marks.Count -eq $MarkCount) {
-                Add-Result "#489 one FileQuarantine per file" "PASS" "$($marks.Count) for $MarkCount files, each marked through both forms"
-            } else {
-                Add-Result "#489 one FileQuarantine per file" "FAIL" "$($marks.Count) for $MarkCount files"
-            }
-            if ($shortForm.Count -eq 0) {
-                Add-Result "#489 no short-form path in events" "PASS" "$($events.Count) events under the lab dir, all long-form"
-            } else {
-                Add-Result "#489 no short-form path in events" "FAIL" "$($shortForm.Count)/$($events.Count), e.g. $($shortForm[0].type) $($shortForm[0].path)"
-            }
-            $t1105 = @(Get-Alerts $agent | Where-Object { $_.technique -eq "T1105" -and $_.message -match [regex]::Escape($dlLeaf) })
-            if ($t1105.Count -eq 0) {
-                Add-Result "#489 T1105 alert quotes the long path" "FAIL" "no T1105 alert for $dlLeaf"
-            } elseif (@($t1105 | Where-Object { $_.message -match "~" }).Count -gt 0) {
-                Add-Result "#489 T1105 alert quotes the long path" "FAIL" $t1105[0].message
-            } else {
-                Add-Result "#489 T1105 alert quotes the long path" "PASS" $t1105[0].message
-            }
-        }
-    }
-
-    # -- D. #442 point 2: what a mark removal looks like --------------------
-    if (-not $SkipMarkRemoval) {
-        Write-Section "D. #442 mark removal (raw Kernel-File trace)"
-        $labDir = Join-Path $env:TEMP ("synthaea442lab" + (Get-Random -Maximum 99999))
-        New-Item -ItemType Directory -Path $labDir | Out-Null
-        $LabDirs += $labDir
-        $zone = "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://example.test/lab442.exe`r`n"
-        $viaUnblock = Join-Path $labDir "unblockfile442.exe"
-        $viaStream = Join-Path $labDir "removestream442.exe"
-        foreach ($f in @($viaUnblock, $viaStream)) {
-            [IO.File]::WriteAllBytes($f, [byte[]](0x4D, 0x5A))
-            Set-Content -LiteralPath $f -Stream Zone.Identifier -Value $zone -Encoding Ascii
-        }
-        $etl = Join-Path $OutDir "D-mark-removal.etl"
-        $session = "${CapturePrefix}capture"
-        # FILENAME | FILEIO | CREATE | DELETE_PATH | RENAME_SETLINK_PATH | CREATE_NEW_FILE
-        Invoke-Native logman.exe @("start", $session, "-p", "{$($AgentProviders['Kernel-File'])}", "0x1CB0", "0x5", "-o", $etl, "-ets")
-        try {
-            Start-Sleep -Seconds 1
-            Unblock-File -LiteralPath $viaUnblock
-            Remove-Item -LiteralPath $viaStream -Stream Zone.Identifier
-            Start-Sleep -Seconds 2
-        } finally {
-            Invoke-NativeCleanup "ETW session $session" logman.exe @("stop", $session, "-ets")
-        }
-        $rows = @(Get-WinEvent -Path $etl -Oldest -ErrorAction SilentlyContinue | ForEach-Object {
-            $values = @($_.Properties | ForEach-Object { "$($_.Value)" })
-            $joined = $values -join " | "
-            if ($joined -match "unblockfile442|removestream442") {
-                [pscustomobject]@{
-                    Time = $_.TimeCreated.ToString("HH:mm:ss.fff"); Id = $_.Id; Opcode = $_.Opcode
-                    Task = $_.TaskDisplayName; Pid = $_.ProcessId; Fields = $joined
-                }
-            }
-        })
-        $csv = Join-Path $OutDir "D-mark-removal.csv"
-        $rows | Export-Csv -LiteralPath $csv -NoTypeInformation -Encoding UTF8
-        $byId = ($rows | Group-Object Id, Task | Sort-Object Name | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join "; "
-        Add-Result "#442 events naming the marked files" "INFO" "$($rows.Count) rows ($byId) -> $csv"
-        $streamRows = @($rows | Where-Object { $_.Fields -match "Zone\.Identifier" })
-        Add-Result "#442 events naming the Zone.Identifier stream" "INFO" (($streamRows | Group-Object Id, Task | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join "; ")
-    }
-
-    # -- E. #442 end to end: mark removed, then the file runs ----------------
-    if (-not $SkipMarkRemoval) {
-        Write-Section "E. #442 mark removal through the agent"
-        $labDir = Join-Path $env:TEMP ("synthaea442e2e" + (Get-Random -Maximum 99999))
-        New-Item -ItemType Directory -Path $labDir | Out-Null
-        $LabDirs += $labDir
-        $zone = "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://example.test/lab442/run.exe`r`n"
-        # A real image, so the exec after the removal is a real process start.
-        $viaUnblock = Join-Path $labDir "unblocked442.exe"
-        $viaStream = Join-Path $labDir "streamremoved442.exe"
-        $agent = Start-PhaseAgent "E-mark-removal"
-        if (-not (Wait-AgentEvents $agent)) { throw "the agent produced no events in 30s; see $($agent.Dir)" }
-        foreach ($f in @($viaUnblock, $viaStream)) {
-            Copy-Item -LiteralPath "$env:SystemRoot\System32\whoami.exe" -Destination $f
-            Set-Content -LiteralPath $f -Stream Zone.Identifier -Value $zone -Encoding Ascii
-        }
-        Start-Sleep -Seconds 2
-        Unblock-File -LiteralPath $viaUnblock
-        Remove-Item -LiteralPath $viaStream -Stream Zone.Identifier
-        Start-Sleep -Seconds 1
-        foreach ($f in @($viaUnblock, $viaStream)) { & $f | Out-Null }
-        Start-Sleep -Seconds 8
-        Stop-LabAgent $agent
-
-        $alerts = @(Get-Alerts $agent | Where-Object { $_.technique -eq "T1553.005" })
-        foreach ($f in @($viaUnblock, $viaStream)) {
-            $leaf = Split-Path $f -Leaf
-            $deletes = @(Get-EventsNaming $agent @($leaf) |
-                Where-Object { $_.type -eq "file_delete" -and $_.path -match "Zone\.Identifier" })
-            if ($deletes.Count -gt 0) {
-                Add-Result "#442 FileDelete of the stream ($leaf)" "PASS" "$($deletes.Count) event(s), e.g. $($deletes[0].comm) $($deletes[0].path)"
-            } else {
-                Add-Result "#442 FileDelete of the stream ($leaf)" "FAIL" "no file_delete naming $leaf`:Zone.Identifier; see phase D's CSV for what Kernel-File reported"
-            }
-            $hit = @($alerts | Where-Object { $_.message -match [regex]::Escape($leaf) })
-            if ($hit.Count -eq 1) {
-                Add-Result "#442 T1553.005 on exec ($leaf)" "PASS" $hit[0].message
-            } else {
-                Add-Result "#442 T1553.005 on exec ($leaf)" "FAIL" "$($hit.Count) T1553.005 alert(s) for $leaf (expected 1)"
-            }
-        }
-    }
-
-    # -- F. #708: event IDs delivered by the Kernel-File keyword mask -------
-    if (-not $SkipKernelFileMask) {
-        Write-Section "F. #708 Kernel-File keyword mask"
-        $hadKernelFileMask = Test-Path Env:SYNTHAEA_KERNEL_FILE_MASK
-        $previousKernelFileMask = $env:SYNTHAEA_KERNEL_FILE_MASK
-        Push-Location $AgentDir
-        try {
-            $positive = Invoke-KernelFileMaskTest "0x1480"
-            $positiveTail = (($positive.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
-            if ($positive.ExitCode -eq 0) {
-                Add-Result "#708 0x1480 emits only Kernel-File IDs 12, 26, 30" "PASS" "real ETW session; create/write/rename/delete observed; $positiveTail"
-            } else {
-                Add-Result "#708 0x1480 emits only Kernel-File IDs 12, 26, 30" "FAIL" "cargo test exit $($positive.ExitCode); $positiveTail"
-            }
-
-            $negative = Invoke-KernelFileMaskTest "0x1E80"
-            $negativeTail = (($negative.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
-            if ($negative.ExitCode -ne 0 -and $negative.Output -match "mask validation failed: unexpected Kernel-File IDs") {
-                Add-Result "#708 bad mask 0x1E80 is rejected by the same assertion" "PASS" "the test saw Kernel-File IDs outside 12, 26, 30 under the wider mask, as expected; $negativeTail"
-            } else {
-                Add-Result "#708 bad mask 0x1E80 is rejected by the same assertion" "FAIL" "exit $($negative.ExitCode), expected the failure 'unexpected Kernel-File IDs' (a 'missing' failure or a session problem does not prove the bad mask lets extra IDs through); $negativeTail"
-            }
-        } finally {
-            Pop-Location
-            if ($hadKernelFileMask) {
-                $env:SYNTHAEA_KERNEL_FILE_MASK = $previousKernelFileMask
-            } else {
-                Remove-Item Env:SYNTHAEA_KERNEL_FILE_MASK -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    # -- G. #726: event IDs delivered by the Kernel-Process keyword mask ------
-    if (-not $SkipKernelProcessMask) {
-        Write-Section "G. #726 Kernel-Process keyword mask"
-        $hadKernelProcessMask = Test-Path Env:SYNTHAEA_KERNEL_PROCESS_MASK
-        $previousKernelProcessMask = $env:SYNTHAEA_KERNEL_PROCESS_MASK
-        Push-Location $AgentDir
-        try {
-            $positive = Invoke-KernelProcessMaskTest "0x50"
-            $positiveTail = (($positive.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
-            if ($positive.ExitCode -eq 0) {
-                Add-Result "#726 0x50 delivers process start/stop and image load, no thread events" "PASS" "real ETW session; child process and own threads; $positiveTail"
-            } else {
-                Add-Result "#726 0x50 delivers process start/stop and image load, no thread events" "FAIL" "cargo test exit $($positive.ExitCode); $positiveTail"
-            }
-
-            $negative = Invoke-KernelProcessMaskTest "0x70"
-            $negativeTail = (($negative.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
-            if ($negative.ExitCode -ne 0 -and $negative.Output -match "mask validation failed: unexpected Kernel-Process thread IDs") {
-                Add-Result "#726 mask 0x70 (adds THREAD) is rejected by the same assertion" "PASS" "thread events 3/4 arrived under the wider mask, as expected; $negativeTail"
-            } else {
-                Add-Result "#726 mask 0x70 (adds THREAD) is rejected by the same assertion" "FAIL" "exit $($negative.ExitCode), expected the failure 'unexpected Kernel-Process thread IDs' (a 'missing' failure or a session problem does not prove that the wider mask lets thread events through); $negativeTail"
-            }
-        } finally {
-            Pop-Location
-            if ($hadKernelProcessMask) {
-                $env:SYNTHAEA_KERNEL_PROCESS_MASK = $previousKernelProcessMask
-            } else {
-                Remove-Item Env:SYNTHAEA_KERNEL_PROCESS_MASK -ErrorAction SilentlyContinue
-            }
-        }
-    }
+    if (-not $SkipLongPath) { Invoke-LongPathPhase }
+    if (-not $SkipMarkRemoval) { Invoke-MarkRemovalTracePhase }
+    if (-not $SkipMarkRemoval) { Invoke-MarkRemovalE2EPhase }
+    if (-not $SkipKernelFileMask) { Invoke-KernelFileMaskPhase }
+    if (-not $SkipKernelProcessMask) { Invoke-KernelProcessMaskPhase }
 }
 finally {
     Write-Section "Cleanup"
