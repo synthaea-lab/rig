@@ -18,3 +18,8 @@ tests/judge/*/verdict text eol=lf
 # PowerShell runners have always written on Windows.
 runner/lab-agent.toml.template text eol=crlf
 tests/lab-agent/*.toml         text eol=crlf
+
+# A sidecar fixture deliberately in CRLF (a sidecar edited on Windows): the parser check
+# (tests/sidecars) proves the bash parser drops the trailing CR as the judge does. CRLF in
+# the working tree, LF in the repo.
+tests/sidecars/crlf.yaml text eol=crlf
