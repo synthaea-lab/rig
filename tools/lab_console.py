@@ -179,9 +179,9 @@ def console_env(state: ConsoleState) -> dict[str, str]:
     return env
 
 
-def push_schema(state: ConsoleState) -> None:
-    subprocess.run(["npx", "prisma", "db", "push", "--skip-generate"], cwd=SERVER, env=console_env(state), check=True,
-                   capture_output=True)
+def migrate_schema(state: ConsoleState) -> None:
+    """Applies the server's schema migrations (`npm run db:migrate`), as every server environment does."""
+    subprocess.run(["npm", "run", "db:migrate"], cwd=SERVER, env=console_env(state), check=True, capture_output=True)
 
 
 def pid_file() -> Path:
@@ -323,7 +323,7 @@ def up() -> ConsoleState:
     state = load_state()
     save_state(state)
     start_database(state)
-    push_schema(state)
+    migrate_schema(state)
     start_console(state)
     wait_healthy()
     bootstrap(state)
