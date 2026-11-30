@@ -97,11 +97,15 @@ class ShellExitCodes(unittest.TestCase):
     def test_runner_check_without_a_scenarios_directory(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rig-exit-") as scratch:
             missing = (Path(scratch) / "scenarios").as_posix()
+            # The runner reads its platform (`linux`) subfolder of the scenarios directory.
             self.assertEqual(self.run_script("runner/run-scenarios.sh", "--check", "--scenarios", missing),
-                             (2, f"run-scenarios: no scenarios directory at {missing}\n"))
+                             (2, f"run-scenarios: no scenarios directory at {missing}/linux\n"))
 
     def test_runner_catalog_that_fails_its_check(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rig-exit-") as scratch:
+            # The platform subfolder exists but holds no scenario files, so the catalog check
+            # fails (every catalogued scenario is missing its script), exiting 1.
+            (Path(scratch) / "linux").mkdir()
             rc, err = self.run_script("runner/run-scenarios.sh", "--scenarios", Path(scratch).as_posix())
         self.assertEqual((rc, err), (1, "run-scenarios: fix the catalog first\n"))
 

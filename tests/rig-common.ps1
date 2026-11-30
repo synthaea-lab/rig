@@ -56,7 +56,7 @@ foreach ($name in $rigNames) {
 }
 # validate-admin.ps1 dot-sources the scenarios sibling's common.ps1 and then RigCommon.ps1
 # into one scope: neither may replace a function of the other, in either load order.
-$common = Join-Path (Split-Path -Parent $rig) "scenarios/scenarios/common.ps1"
+$common = Join-Path (Split-Path -Parent $rig) "scenarios/scenarios/windows/common.ps1"
 if (Test-Path -LiteralPath $common) {
     $shared = @(Get-DefinedFunctions $common | Where-Object { $rigNames -contains $_ })
     Expect ($shared.Count -eq 0) "RigCommon.ps1 and scenarios/common.ps1 both define $($shared -join ', ')"

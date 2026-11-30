@@ -138,7 +138,9 @@ function Wait-AlertsQuiet {
   }
 }
 
-$scenDir = Join-Path $Root "scenarios\scenarios"
+# The Windows scenarios live in the scenarios directory's `windows\` platform subfolder
+# (the Linux runner reads `linux\`); each scenario's script and sidecar are looked up there.
+$scenDir = Join-Path $Root "scenarios\scenarios\windows"
 $catalog = Join-Path $PSScriptRoot "scenarios-windows.conf"
 . (Join-Path $PSScriptRoot "LabAgent.ps1")
 $buildInfo = Join-Path $State "build-info"

@@ -31,7 +31,8 @@
 #   --report NAME     the report's name, recorded in the run file (rig.py names it: the
 #                     host's local date, the machine, and -partial when scenarios were
 #                     named); default <UTC stamp>-<machine>, unique per run
-#   --scenarios DIR   scenarios directory (default: $SYNTHAEA_ROOT/scenarios/scenarios)
+#   --scenarios DIR   scenarios directory (default: $SYNTHAEA_ROOT/scenarios/scenarios); the
+#                     Linux scenarios are read from its `linux/` platform subfolder
 #   --console URL DIR connect each scenario's agent to the lab console at URL, with the CA,
 #                     client certificate and key in DIR (ca.crt, client.crt, client.key):
 #                     its detections reach the console as they fire (rig.py run --console,
@@ -62,6 +63,10 @@ ROOT=${SYNTHAEA_ROOT:-/synthaea}
 STATE=${RIG_STATE:-$HOME/synthaea-rig}
 CATALOG=$HERE/scenarios.conf
 SCEN_DIR=$ROOT/scenarios/scenarios
+# This runner handles Linux scenarios; they live in the scenarios directory's `linux/` platform
+# subfolder (the Windows runner reads `windows/`). PLATFORM_DIR, set once SCEN_DIR is final, is
+# where every scenario script, sidecar and YARA file is looked up.
+PLATFORM=linux
 MACHINE=$(hostname | sed 's/^synthaea-//')
 MODE=run
 REPORT_NAME=""
@@ -85,6 +90,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# SCEN_DIR is final now (--scenarios may have changed it): the Linux scenarios are under its
+# `linux/` subfolder.
+PLATFORM_DIR=$SCEN_DIR/$PLATFORM
 
 strip_colors() { sed 's/\x1b\[[0-9;]*m//g'; }   # the agent colors its log and status lines
 trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; s=${s%"${s##*[![:space:]]}"}; [ "$s" = - ] && s=""; printf '%s' "$s"; }
@@ -151,22 +159,22 @@ expect_text() {   # one-line summary of a sidecar's expectations
 
 check() {
   local bad=0 n f
-  [ -d "$SCEN_DIR" ] || die_env "no scenarios directory at $SCEN_DIR"
+  [ -d "$PLATFORM_DIR" ] || die_env "no scenarios directory at $PLATFORM_DIR"
   for n in "${ORDER[@]}"; do
-    [ -f "$SCEN_DIR/$n.sh" ] || { echo "catalog: $n has no $SCEN_DIR/$n.sh"; bad=1; }
-    if [ -f "$SCEN_DIR/$n.yaml" ]; then
-      expectations "$SCEN_DIR/$n.yaml" | grep -q . || { echo "sidecar: $n.yaml has no readable expected_detections"; bad=1; }
+    [ -f "$PLATFORM_DIR/$n.sh" ] || { echo "catalog: $n has no $PLATFORM_DIR/$n.sh"; bad=1; }
+    if [ -f "$PLATFORM_DIR/$n.yaml" ]; then
+      expectations "$PLATFORM_DIR/$n.yaml" | grep -q . || { echo "sidecar: $n.yaml has no readable expected_detections"; bad=1; }
     else
-      echo "catalog: $n has no $SCEN_DIR/$n.yaml"; bad=1
+      echo "catalog: $n has no $PLATFORM_DIR/$n.yaml"; bad=1
     fi
     case $(catalog_get "$n" set) in default|opt-in|gap) ;; *) echo "catalog: $n: set must be default, opt-in or gap"; bad=1 ;; esac
-    for f in $(catalog_get "$n" yara); do [ -f "$SCEN_DIR/$f" ] || { echo "catalog: $n: no $SCEN_DIR/$f"; bad=1; }; done
+    for f in $(catalog_get "$n" yara); do [ -f "$PLATFORM_DIR/$f" ] || { echo "catalog: $n: no $PLATFORM_DIR/$f"; bad=1; }; done
   done
-  for f in "$SCEN_DIR"/*.sh; do
+  for f in "$PLATFORM_DIR"/*.sh; do
     n=$(basename "$f" .sh)
     catalog_lists "$n" || { echo "catalog: $n.sh is not in runner/scenarios.conf (add a row, default, opt-in or gap)"; bad=1; }
   done
-  [ "$bad" = 0 ] && echo "run-scenarios: catalog OK (${#ORDER[@]} scenarios, $SCEN_DIR)"
+  [ "$bad" = 0 ] && echo "run-scenarios: catalog OK (${#ORDER[@]} scenarios, $PLATFORM_DIR)"
   return "$bad"
 }
 
@@ -183,7 +191,7 @@ if [ "$MODE" = expectations ]; then expectations "$SIDECAR"; exit; fi
 if [ "$MODE" = list ]; then
   printf '%-24s %-8s %s\n' SCENARIO SET EXPECTED
   for n in "${ORDER[@]}"; do
-    printf '%-24s %-8s %s\n' "$n" "$(catalog_get "$n" set)" "$(expect_text "$SCEN_DIR/$n.yaml")"
+    printf '%-24s %-8s %s\n' "$n" "$(catalog_get "$n" set)" "$(expect_text "$PLATFORM_DIR/$n.yaml")"
   done
   exit 0
 fi
@@ -257,7 +265,7 @@ stage_content() {   # $1 = scenario, $2 = its run directory
   local n=$1 W=$2 f
   cp -r "$ROOT/rules/sigma" "$ROOT/rules/yara" "$W/content/rules/" 2>/dev/null
   mkdir -p "$W/content/rules/yara"
-  for f in $(catalog_get "$n" yara); do cp "$SCEN_DIR/$f" "$W/content/rules/yara/"; done
+  for f in $(catalog_get "$n" yara); do cp "$PLATFORM_DIR/$f" "$W/content/rules/yara/"; done
   chmod -R a+rX "$W"
 }
 
@@ -310,9 +318,9 @@ run_script() {   # $1 = scenario, $2 = its run directory
   # shellcheck disable=SC2206
   envs+=($script_env)
   if [ "$(catalog_get "$n" root)" = yes ]; then
-    (cd "$W" && timeout 300 sudo env "${envs[@]}" bash "$SCEN_DIR/$n.sh") > "$W/scenario.log" 2>&1
+    (cd "$W" && timeout 300 sudo env "${envs[@]}" bash "$PLATFORM_DIR/$n.sh") > "$W/scenario.log" 2>&1
   else
-    (cd "$W" && timeout 300 env "${envs[@]}" bash "$SCEN_DIR/$n.sh") > "$W/scenario.log" 2>&1
+    (cd "$W" && timeout 300 env "${envs[@]}" bash "$PLATFORM_DIR/$n.sh") > "$W/scenario.log" 2>&1
   fi
 }
 
@@ -340,7 +348,7 @@ record_result() {   # $1 = scenario, $2 = outcome, $3 = skip reason, $4 = script
     seconds "$5" \
     note "$(json_string "$(catalog_get "$n" note)")" \
     agent_log "$(json_string "$W/agent.log")" \
-    sidecar "$(json_file_text "$SCEN_DIR/$n.yaml")" \
+    sidecar "$(json_file_text "$PLATFORM_DIR/$n.yaml")" \
     alerts "$(json_file_lines "$W/alerts.snapshot.ndjson")" \
     script_failures "$(scenario_failure_lines "$W/scenario.log" | json_lines)" > "$W/result.json"
 }
