@@ -328,6 +328,27 @@ function Invoke-KernelProcessMaskTest([string]$Mask) {
     Invoke-MaskTest "kernel_process_keyword_mask" "kernel_process_keyword_mask_respects_the_requested_event_ids" "SYNTHAEA_KERNEL_PROCESS_MASK" "KERNEL_PROCESS_MASK_SESSION" $KernelProcessMaskPrefix $Mask
 }
 
+function Get-MaskTestTail($Result) {
+    # The last lines of a mask test's output, for the one-line verdict detail.
+    (($Result.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
+}
+
+function Invoke-InAgentDirWithEnvRestored([string]$EnvName, [scriptblock]$Body) {
+    # The mask phases run cargo test in the agent workspace with $EnvName holding the
+    # mask under test. This runs $Body there and restores $EnvName to what it was,
+    # whether or not it was set, so one phase cannot leak a mask into the next.
+    $had = Test-Path "Env:$EnvName"
+    $previous = [Environment]::GetEnvironmentVariable($EnvName)
+    Push-Location $AgentDir
+    try {
+        & $Body
+    } finally {
+        Pop-Location
+        if ($had) { Set-Item -Path "Env:$EnvName" -Value $previous }
+        else { Remove-Item -Path "Env:$EnvName" -ErrorAction SilentlyContinue }
+    }
+}
+
 # -- Phases ------------------------------------------------------------------
 # One function per phase. Each records its verdicts with Add-Result and leaves
 # every agent it starts in $LabAgents, so the cleanup can stop what a failing
@@ -562,12 +583,9 @@ function Invoke-MarkRemovalE2EPhase {
 function Invoke-KernelFileMaskPhase {
     # F. #708: which event IDs the Kernel-File keyword mask delivers.
     Write-Section "F. #708 Kernel-File keyword mask"
-    $hadKernelFileMask = Test-Path Env:SYNTHAEA_KERNEL_FILE_MASK
-    $previousKernelFileMask = $env:SYNTHAEA_KERNEL_FILE_MASK
-    Push-Location $AgentDir
-    try {
+    Invoke-InAgentDirWithEnvRestored "SYNTHAEA_KERNEL_FILE_MASK" {
         $positive = Invoke-KernelFileMaskTest "0x1480"
-        $positiveTail = (($positive.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
+        $positiveTail = Get-MaskTestTail $positive
         if ($positive.ExitCode -eq 0) {
             Add-Result "#708 0x1480 emits only Kernel-File IDs 12, 26, 30" "PASS" "real ETW session; create/write/rename/delete observed; $positiveTail"
         } else {
@@ -575,18 +593,11 @@ function Invoke-KernelFileMaskPhase {
         }
 
         $negative = Invoke-KernelFileMaskTest "0x1E80"
-        $negativeTail = (($negative.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
+        $negativeTail = Get-MaskTestTail $negative
         if ($negative.ExitCode -ne 0 -and $negative.Output -match "mask validation failed: unexpected Kernel-File IDs") {
             Add-Result "#708 bad mask 0x1E80 is rejected by the same assertion" "PASS" "the test saw Kernel-File IDs outside 12, 26, 30 under the wider mask, as expected; $negativeTail"
         } else {
             Add-Result "#708 bad mask 0x1E80 is rejected by the same assertion" "FAIL" "exit $($negative.ExitCode), expected the failure 'unexpected Kernel-File IDs' (a 'missing' failure or a session problem does not prove the bad mask lets extra IDs through); $negativeTail"
-        }
-    } finally {
-        Pop-Location
-        if ($hadKernelFileMask) {
-            $env:SYNTHAEA_KERNEL_FILE_MASK = $previousKernelFileMask
-        } else {
-            Remove-Item Env:SYNTHAEA_KERNEL_FILE_MASK -ErrorAction SilentlyContinue
         }
     }
 }
@@ -594,12 +605,9 @@ function Invoke-KernelFileMaskPhase {
 function Invoke-KernelProcessMaskPhase {
     # G. #726: which event IDs the Kernel-Process keyword mask delivers.
     Write-Section "G. #726 Kernel-Process keyword mask"
-    $hadKernelProcessMask = Test-Path Env:SYNTHAEA_KERNEL_PROCESS_MASK
-    $previousKernelProcessMask = $env:SYNTHAEA_KERNEL_PROCESS_MASK
-    Push-Location $AgentDir
-    try {
+    Invoke-InAgentDirWithEnvRestored "SYNTHAEA_KERNEL_PROCESS_MASK" {
         $positive = Invoke-KernelProcessMaskTest "0x50"
-        $positiveTail = (($positive.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
+        $positiveTail = Get-MaskTestTail $positive
         if ($positive.ExitCode -eq 0) {
             Add-Result "#726 0x50 delivers process start/stop and image load, no thread events" "PASS" "real ETW session; child process and own threads; $positiveTail"
         } else {
@@ -607,18 +615,11 @@ function Invoke-KernelProcessMaskPhase {
         }
 
         $negative = Invoke-KernelProcessMaskTest "0x70"
-        $negativeTail = (($negative.Output -split "`r?`n") | Select-Object -Last 8) -join "; "
+        $negativeTail = Get-MaskTestTail $negative
         if ($negative.ExitCode -ne 0 -and $negative.Output -match "mask validation failed: unexpected Kernel-Process thread IDs") {
             Add-Result "#726 mask 0x70 (adds THREAD) is rejected by the same assertion" "PASS" "thread events 3/4 arrived under the wider mask, as expected; $negativeTail"
         } else {
             Add-Result "#726 mask 0x70 (adds THREAD) is rejected by the same assertion" "FAIL" "exit $($negative.ExitCode), expected the failure 'unexpected Kernel-Process thread IDs' (a 'missing' failure or a session problem does not prove that the wider mask lets thread events through); $negativeTail"
-        }
-    } finally {
-        Pop-Location
-        if ($hadKernelProcessMask) {
-            $env:SYNTHAEA_KERNEL_PROCESS_MASK = $previousKernelProcessMask
-        } else {
-            Remove-Item Env:SYNTHAEA_KERNEL_PROCESS_MASK -ErrorAction SilentlyContinue
         }
     }
 }
