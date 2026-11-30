@@ -32,7 +32,7 @@ information with the rules the runner applies.
 | Column | Values | Effect |
 | --- | --- | --- |
 | `name` | scenario stem | The runner runs `<scenarios>/scenarios/linux/<name>.sh` (Windows: `windows\<name>.ps1`); the judge reads `<name>.yaml` |
-| `set` | `default`, `opt-in` or `gap` | `default`: safe and self-contained, part of a plain `rig.py run`. `opt-in`: needs setup the runner does not do (the note says what); runs only when named. `gap`: a sensor/rule gap the agent does not detect yet — its sidecar names the technique that should fire and its note the tracking issue — so it is a finding, not a pass or a fail, kept out of the gated default set and run only when named until the gap is closed |
+| `set` | `default`, `opt-in`, `gap` or `benign` | `default`: safe and self-contained, part of a plain `rig.py run`. `opt-in`: needs setup the runner does not do (the note says what); runs only when named. `gap`: a sensor/rule gap the agent does not detect yet — its sidecar names the technique that should fire and its note the tracking issue — so it is a finding, not a pass or a fail, kept out of the gated default set and run only when named until the gap is closed. `benign`: ordinary, harmless activity that must raise nothing — its sidecar has an empty `expected_detections`, so any alert is reported as `unexpected`, a false-positive finding — kept out of the gated default set and run only when named (the no-false-kills corpus) |
 | `root` | `yes` or `no` | `yes` runs the script under `sudo` |
 | `needs` | space-separated | Each word is a command that must exist, `a/b` for "a or b", or `lsm:<name>` for an LSM that must be active in `/sys/kernel/security/lsm`. A missing need makes the scenario SKIP with the reason |
 | `min_kernel` | version | The oldest kernel the detection can work on; an older one makes it SKIP |
@@ -64,8 +64,9 @@ whitespace) are skipped; a short row leaves the missing cells empty.
 Before any run, and with `--check`, [`check`](../runner/run-scenarios.sh) requires that:
 
 - every row has a `.sh` script and a `.yaml` sidecar with at least one readable
-  expectation;
-- every `set` is `default`, `opt-in` or `gap`;
+  expectation — except a `benign` row, whose sidecar must instead name no detection (an
+  empty `expected_detections`), since it is expected to raise nothing;
+- every `set` is `default`, `opt-in`, `gap` or `benign`;
 - every `yara` file exists in the scenarios directory;
 - every `.sh` script in the scenarios directory has a row, so a new scenario cannot be
   forgotten silently.
@@ -272,6 +273,20 @@ judge's verdict table small rather than add a non-failing "known-gap" verdict; i
 instead appear in the default report as a distinct, non-failing status, that is a judge and
 report change (a `GAP` verdict threaded from the catalog `set`), not a catalog one.
 
+**Benign scenarios.** A `benign`-set scenario is the inverse of an attack scenario: it
+exercises ordinary, harmless activity (a package update, a build, an installed service start)
+and must raise **nothing**. Its sidecar carries an empty `expected_detections`, so the judge
+has no expectation to meet and any technique that fires lands in `unexpected` — the verdict
+is then **UNEXPECTED**, which the judge already treats as a false positive and which does not
+fail the run (see the results table and [reports.md](reports.md)). A clean benign workload is
+a **PASS** (nothing fired). This reuses the existing empty-expectation judging, so no new
+verdict was needed; like `gap`, `benign` is kept out of the default set in the catalog, so a
+plain `rig.py run` never runs it and the gated lab is unaffected. The set is run by name or as
+a batch — `rig.py run <machine> benign-apt-update benign-apt-install …` — to build and refresh
+the false-positive corpus the no-kill calibration needs (roadmap §2). Because each
+`UNEXPECTED` is a finding to triage (fix the rule, or calibrate the weight) rather than a
+build break, a benign batch is read from its report, not from the run's exit code.
+
 ## Runner options
 
 ```text
@@ -281,7 +296,7 @@ bash /synthaea/rig/runner/run-scenarios.sh [options] [scenario ...]
 | Option | Effect |
 | --- | --- |
 | (no names) | Every `default` scenario of the catalog |
-| `<name> ...` | Just these, opt-in and gap ones included; an unknown name exits 2 |
+| `<name> ...` | Just these, opt-in, gap and benign ones included; an unknown name exits 2 |
 | `--list` | Print each scenario with its set and expectations, run nothing |
 | `--check` | Validate the catalog against the scenarios directory, run nothing |
 | `--expectations FILE` | Print the expectations of a sidecar, run nothing |

@@ -16,8 +16,8 @@
 # copying the file).
 #
 # Options:
-#   (no names)        every `default` scenario of runner/scenarios.conf (not `opt-in`/`gap`)
-#   <name> ...        just these (opt-in and gap ones included)
+#   (no names)        every `default` scenario of runner/scenarios.conf (not `opt-in`/`gap`/`benign`)
+#   <name> ...        just these (opt-in, gap and benign ones included)
 #   --list            print the catalog with each scenario's expectations, run nothing
 #   --check           validate the catalog against the scenarios directory, run nothing
 #                     (works on any host with bash: `just test lab` runs it)
@@ -158,21 +158,26 @@ expect_text() {   # one-line summary of a sidecar's expectations
 }
 
 check() {
-  local bad=0 n f
+  local bad=0 n f scenario_set
   [ -d "$PLATFORM_DIR" ] || die_env "no scenarios directory at $PLATFORM_DIR"
   for n in "${ORDER[@]}"; do
+    scenario_set=$(catalog_get "$n" set)
     [ -f "$PLATFORM_DIR/$n.sh" ] || { echo "catalog: $n has no $PLATFORM_DIR/$n.sh"; bad=1; }
-    if [ -f "$PLATFORM_DIR/$n.yaml" ]; then
-      expectations "$PLATFORM_DIR/$n.yaml" | grep -q . || { echo "sidecar: $n.yaml has no readable expected_detections"; bad=1; }
-    else
+    if [ ! -f "$PLATFORM_DIR/$n.yaml" ]; then
       echo "catalog: $n has no $PLATFORM_DIR/$n.yaml"; bad=1
+    elif [ "$scenario_set" = benign ]; then
+      # A benign scenario exercises ordinary activity and must raise nothing, so its sidecar
+      # names no detection: any alert then shows up as `unexpected`, a false-positive finding.
+      expectations "$PLATFORM_DIR/$n.yaml" | grep -q . && { echo "sidecar: $n.yaml is benign and must name no detection (expected_detections must be empty)"; bad=1; }
+    else
+      expectations "$PLATFORM_DIR/$n.yaml" | grep -q . || { echo "sidecar: $n.yaml has no readable expected_detections"; bad=1; }
     fi
-    case $(catalog_get "$n" set) in default|opt-in|gap) ;; *) echo "catalog: $n: set must be default, opt-in or gap"; bad=1 ;; esac
+    case $scenario_set in default|opt-in|gap|benign) ;; *) echo "catalog: $n: set must be default, opt-in, gap or benign"; bad=1 ;; esac
     for f in $(catalog_get "$n" yara); do [ -f "$PLATFORM_DIR/$f" ] || { echo "catalog: $n: no $PLATFORM_DIR/$f"; bad=1; }; done
   done
   for f in "$PLATFORM_DIR"/*.sh; do
     n=$(basename "$f" .sh)
-    catalog_lists "$n" || { echo "catalog: $n.sh is not in runner/scenarios.conf (add a row, default, opt-in or gap)"; bad=1; }
+    catalog_lists "$n" || { echo "catalog: $n.sh is not in runner/scenarios.conf (add a row, default, opt-in, gap or benign)"; bad=1; }
   done
   [ "$bad" = 0 ] && echo "run-scenarios: catalog OK (${#ORDER[@]} scenarios, $PLATFORM_DIR)"
   return "$bad"
