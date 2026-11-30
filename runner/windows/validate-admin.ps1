@@ -88,7 +88,7 @@ Set-StrictMode -Version Latest
 # $PSScriptRoot empty while it evaluates param() defaults.
 if (-not $Root) { $Root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) }
 $AgentDir = Join-Path $Root "agent"
-$CommonScript = Join-Path $Root "scenarios\scenarios\common.ps1"
+$CommonScript = Join-Path $Root "scenarios\scenarios\windows\common.ps1"
 if (-not $AgentExe) { $AgentExe = Join-Path $AgentDir "target\release\agent.exe" }
 if (-not $OutDir) {
     $OutDir = Join-Path $AgentDir ("target\lab-validation\" + (Get-Date -Format "yyyyMMdd-HHmmss"))

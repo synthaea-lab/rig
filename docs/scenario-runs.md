@@ -31,7 +31,7 @@ information with the rules the runner applies.
 
 | Column | Values | Effect |
 | --- | --- | --- |
-| `name` | scenario stem | The runner runs `<scenarios>/scenarios/<name>.sh`; the judge reads `<name>.yaml` |
+| `name` | scenario stem | The runner runs `<scenarios>/scenarios/linux/<name>.sh` (Windows: `windows\<name>.ps1`); the judge reads `<name>.yaml` |
 | `set` | `default`, `opt-in` or `gap` | `default`: safe and self-contained, part of a plain `rig.py run`. `opt-in`: needs setup the runner does not do (the note says what); runs only when named. `gap`: a sensor/rule gap the agent does not detect yet — its sidecar names the technique that should fire and its note the tracking issue — so it is a finding, not a pass or a fail, kept out of the gated default set and run only when named until the gap is closed |
 | `root` | `yes` or `no` | `yes` runs the script under `sudo` |
 | `needs` | space-separated | Each word is a command that must exist, `a/b` for "a or b", or `lsm:<name>` for an LSM that must be active in `/sys/kernel/security/lsm`. A missing need makes the scenario SKIP with the reason |

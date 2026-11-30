@@ -24,7 +24,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$
 if ($errors) { throw "$Script does not parse: $($errors[0])" }
 $readers = $ast.EndBlock.Statements | Where-Object {
     $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -in @("Get-Alerts", "Get-EventsNaming") }
-. (Join-Path $Root "scenarios/scenarios/common.ps1")
+. (Join-Path $Root "scenarios/scenarios/windows/common.ps1")
 . ([scriptblock]::Create(($readers | ForEach-Object { $_.Extent.Text }) -join "`n"))
 
 $failures = @()

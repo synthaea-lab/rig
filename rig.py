@@ -837,7 +837,7 @@ def check_runner_reads_sidecars_as_the_judge(bash: str, scenarios: Path) -> None
     parser must read what each fixture in tests/sidecars states in its `# reads:` lines (the
     judge's tests hold it to the same), and read every fixture and real sidecar as the judge."""
     fixtures = sorted(SIDECAR_FIXTURES.glob("*.yaml"))
-    sidecars = fixtures + (sorted(scenarios.glob("*.yaml")) if scenarios.is_dir() else [])
+    sidecars = fixtures + (sorted(scenarios.glob("*/*.yaml")) if scenarios.is_dir() else [])
     from_bash = {sidecar: bash_expectations(bash, sidecar) for sidecar in sidecars}
     wrong = [f"  {fixture.name}: reads {from_bash[fixture]}, states {stated_expectations(fixture)}"
              for fixture in fixtures if from_bash[fixture] != stated_expectations(fixture)]
@@ -873,7 +873,7 @@ def judge_expectations(sidecar: Path) -> list[str]:
 def check_judge_bounds_of_every_sidecar(scenarios: Path) -> None:
     """Each real sidecar's expectations are judged at their bounds: every expected technique
     at min_count and at min_count + tolerance passes, one more fails, one fewer fails."""
-    sidecars = sorted(scenarios.glob("*.yaml")) if scenarios.is_dir() else []
+    sidecars = sorted(scenarios.glob("*/*.yaml")) if scenarios.is_dir() else []
     if not sidecars:
         print(f"skipped: no sidecars in {scenarios} for the judge's bounds check")
         return
@@ -922,7 +922,7 @@ def run_powershell_test_with_scenarios(test: str, what: str) -> None:
 
 
 def check_admin_validation_loads_common() -> None:
-    """runner/windows/validate-admin.ps1 resolves and loads ROOT/scenarios/scenarios/common.ps1."""
+    """runner/windows/validate-admin.ps1 resolves and loads ROOT/scenarios/scenarios/windows/common.ps1."""
     run_powershell_test_with_scenarios("validate-admin-resolves-siblings.ps1",
                                        "runner/windows/validate-admin.ps1 sibling-path check")
 
