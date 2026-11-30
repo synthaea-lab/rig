@@ -1,15 +1,16 @@
 """Golden tests of the report, tools/report.py (python rig.py check runs them).
 
-The committed reports in reports/ were written by the runners when each still judged and
-rendered on its own. Each test rebuilds, from what a report states, the run file a runner
+The reports in tests/legacy-reports/ are the last ones the runners wrote when each still
+judged and rendered on its own, frozen there because reports/ now holds what this judge
+writes. Each test rebuilds, from what a report states, the run file a runner
 would now write (header facts, each scenario's sidecar from its Expected column, its alerts
 from its details block, `agent status` and the agents' warnings from their sections), judges
 it, renders it, and compares:
 
-- reports/2026-11-28-debian12.md byte for byte, except the title and the Run row, which
+- legacy-reports/2026-11-28-debian12.md byte for byte, except the title and the Run row, which
   changed after it was written (#51: the title is the report's name, the Run row gives the
   run's start date and time);
-- reports/2026-11-29-win11.md line by line where the one renderer keeps the Windows report
+- legacy-reports/2026-11-29-win11.md line by line where the one renderer keeps the Windows report
   as it was (header rows, scenario order, verdicts, counts, alerts), and on the deliberate
   differences that one renderer brings (the Linux report's ×, — and column title, a
   duration as 1m59s, the follow-up line, alert lines clipped at 220 characters).
@@ -38,9 +39,10 @@ from tools.judge import judge_scenario  # noqa: E402
 from tools.report import console_summary, duration, render_report  # noqa: E402
 from tools.run_results import RAN, SKIPPED, CollectedRun, CollectedScenario  # noqa: E402
 
-REPORTS = Path(__file__).resolve().parent.parent / "reports"
-LINUX_REPORT = REPORTS / "2026-11-28-debian12.md"
-WINDOWS_REPORT = REPORTS / "2026-11-29-win11.md"
+# The runners' last own reports, frozen: reports/ now holds what the host-side judge writes.
+LEGACY_REPORTS = Path(__file__).resolve().parent / "legacy-reports"
+LINUX_REPORT = LEGACY_REPORTS / "2026-11-28-debian12.md"
+WINDOWS_REPORT = LEGACY_REPORTS / "2026-11-29-win11.md"
 
 
 def sections(report: str) -> dict[str, list[str]]:
