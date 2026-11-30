@@ -184,7 +184,8 @@ class RunCommand(FakeVagrant):
             rc = rig.cmd_run("debian12", ["beacon"])
         self.assertEqual(rc, 0)
         self.assertEqual(self.args(), [
-            rig.run_command("debian12", rig.Guest("linux"), "rig 1a2b3c4", "2026-11-28-debian12-partial", ["beacon"]),
+            rig.run_command("debian12", rig.Guest("linux"),
+                            rig.RunPlan("rig 1a2b3c4", "2026-11-28-debian12-partial", ["beacon"])),
             ["ssh", "debian12", "--command", "cat /home/vagrant/synthaea-rig/runs/1/run.json"]])
         dest = self.dir / "reports" / "2026-11-28-debian12-partial.md"
         report = dest.read_text(encoding="utf-8")

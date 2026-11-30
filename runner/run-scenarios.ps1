@@ -6,7 +6,7 @@
         -Machine win11 [-Source "..."] [-Report <name>] [scenario ...]
 
   For each selected scenario (default: the `default` set of scenarios-windows.conf): start
-  the agent standalone on the rules checkout with a lab config confined to the run
+  the agent (standalone, or connected to the lab console with -Console) on the rules checkout with a lab config confined to the run
   directory, wait for its first event, run the scenario, let the alerts settle, snapshot
   them, and stop the agent. The runner collects and does not judge: it writes what it saw
   (the script's exit code, the alert snapshot, the scenario's .yaml sidecar or, without one,
@@ -28,6 +28,11 @@ param(
   [string]$Report = "",
   [string]$Root = "C:\synthaea",
   [string]$State = "C:\synthaea-rig",
+  # The lab console the agent uploads to as detections fire (rig.py run --console), and the
+  # directory holding its CA and this machine's client certificate and key (ca.crt,
+  # client.crt, client.key). Without -Console the agent runs standalone.
+  [string]$Console = "",
+  [string]$ConsoleCerts = "",
   [Parameter(ValueFromRemainingArguments = $true)][string[]]$Names = @()
 )
 Set-StrictMode -Version Latest
@@ -159,6 +164,14 @@ if (-not $Report) { $Report = "$stamp-$Machine" }
 $runDir = Join-Path $State "runs\$stamp"
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 
+# Standalone, or connected to the lab console with this machine's certificate.
+$controlPlane = @("--standalone")
+if ($Console) {
+  if (-not $ConsoleCerts) { throw "-Console needs -ConsoleCerts" }
+  $controlPlane = @("--server", $Console, "--ca-cert", "`"$(Join-Path $ConsoleCerts 'ca.crt')`"",
+    "--cert", "`"$(Join-Path $ConsoleCerts 'client.crt')`"", "--key", "`"$(Join-Path $ConsoleCerts 'client.key')`"")
+}
+
 $results = @()
 $t0 = Get-Date
 foreach ($n in $Names) {
@@ -169,7 +182,7 @@ foreach ($n in $Names) {
   $start = Get-Date
   $config = New-LabAgentConfig -Dir $dir -PipeName "synthaea-lab-runner"
   $labAgent = Start-LabAgent -AgentExe $agent -Config $config -Dir $dir `
-    -RunArgs @("--standalone", "--content-dir", "`"$Root`"") -StdoutLog "agent.out.log" -StderrLog "agent.log"
+    -RunArgs ($controlPlane + @("--content-dir", "`"$Root`"")) -StdoutLog "agent.out.log" -StderrLog "agent.log"
   $r.agent_log = $labAgent.StderrLog
   if (-not (Wait-AgentEvents $labAgent -TimeoutSec 45)) {
     Stop-LabAgent $labAgent
@@ -184,6 +197,8 @@ foreach ($n in $Names) {
   Wait-AlertsQuiet $labAgent.Alerts
   $snap = Join-Path $dir "alerts.snapshot.ndjson"
   if (Test-Path $labAgent.Alerts) { Copy-Item $labAgent.Alerts $snap } else { New-Item -ItemType File $snap | Out-Null }
+  # Connected, one more upload tick (5 s) before the stop, so the console has the detections fresh.
+  if ($Console) { Start-Sleep -Seconds 6 }
   Stop-LabAgent $labAgent
   $r.seconds = [int]((Get-Date) - $start).TotalSeconds
   $r.alerts = @(Read-TextLines $snap)

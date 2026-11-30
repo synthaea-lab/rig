@@ -37,7 +37,8 @@ SYNCED = {
   "server" => ["node_modules/", ".next/"],
 }.freeze
 COMMON_EXCLUDES = [".git", ".vagrant/"].freeze
-RIG_EXCLUDES = [".offline/", "reports/"].freeze
+# .lab-console/ holds the lab console's CA key and secrets (tools/lab_console.py): never into a guest.
+RIG_EXCLUDES = [".offline/", "reports/", ".lab-console/"].freeze
 
 def memory_mb(spec)
   Integer(ENV["RIG_MEMORY_MB"] || spec["memory_mb"] || DEFAULTS.fetch(spec.fetch("guest")).fetch("memory_mb"))

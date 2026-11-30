@@ -3,7 +3,7 @@
 #
 #   bash /synthaea/rig/runner/run-scenarios.sh [options] [scenario ...]
 #
-# For each selected scenario: start the agent standalone on the rules checkout (plus any
+# For each selected scenario: start the agent on the rules checkout (plus any
 # YARA file the scenario brings), wait until its sensor listens, run the scenario script,
 # wait for the alerts to settle, snapshot them, and stop the agent. One agent per scenario,
 # so no state or late alert leaks from one scenario into the next. The runner collects and
@@ -32,6 +32,10 @@
 #                     host's local date, the machine, and -partial when scenarios were
 #                     named); default <UTC stamp>-<machine>, unique per run
 #   --scenarios DIR   scenarios directory (default: $SYNTHAEA_ROOT/scenarios/scenarios)
+#   --console URL DIR connect each scenario's agent to the lab console at URL, with the CA,
+#                     client certificate and key in DIR (ca.crt, client.crt, client.key):
+#                     its detections reach the console as they fire (rig.py run --console,
+#                     docs/lab-console.md). Without it the agent runs standalone.
 #
 # Per scenario the run file records the outcome (ran, skipped with the unmet need, or the
 # agent did not start), the script's exit status, the alert snapshot, the sidecar, the
@@ -61,6 +65,8 @@ SCEN_DIR=$ROOT/scenarios/scenarios
 MACHINE=$(hostname | sed 's/^synthaea-//')
 MODE=run
 REPORT_NAME=""
+CONSOLE_URL=""
+CONSOLE_CERTS=""
 NAMES=()
 
 while [ $# -gt 0 ]; do
@@ -72,6 +78,7 @@ while [ $# -gt 0 ]; do
     --machine) need_values "$1" NAME "${@:2:1}"; MACHINE=$2; shift ;;
     --report) need_values "$1" NAME "${@:2:1}"; REPORT_NAME=$2; shift ;;
     --scenarios) need_values "$1" DIR "${@:2:1}"; SCEN_DIR=$2; shift ;;
+    --console) need_values "$1" "URL DIR" "${@:2:2}"; CONSOLE_URL=$2; CONSOLE_CERTS=$3; shift 2 ;;
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed 's/^# \{0,1\}//;/^set -uo/d'; exit 0 ;;
     -*) die_usage "unknown option $1 (see --help)" ;;
     *) NAMES+=("$1") ;;
@@ -251,16 +258,26 @@ stage_content() {   # $1 = scenario, $2 = its run directory
   chmod -R a+rX "$W"
 }
 
+# How the agent reaches a control plane: standalone (none), or the lab console with this
+# machine's client certificate, so its detections upload as they fire. Sets CONTROL_PLANE.
+control_plane_flags() {
+  CONTROL_PLANE=(--standalone)
+  [ -z "$CONSOLE_URL" ] && return
+  CONTROL_PLANE=(--server "$CONSOLE_URL" --ca-cert "$CONSOLE_CERTS/ca.crt"
+    --cert "$CONSOLE_CERTS/client.crt" --key "$CONSOLE_CERTS/client.key")
+}
+
 # Starts the agent on the staged content and waits up to 90 s for its sensor to listen. Sets
 # AGENT_SUDO_PID and AGENT_PID; when the sensor never listens, stops the agent and returns 1.
 start_agent() {   # $1 = scenario, $2 = its run directory
   local n=$1 W=$2 flags
   flags=$(catalog_get "$n" agent_flags)
+  control_plane_flags
   # SC2086: the flags are word-split on purpose (the catalog's agent_flags column).
   # SC2024: the log is opened by the runner, not root, on purpose: it stays the user's file,
   # and $! must stay sudo's pid (a `| sudo tee` would make it tee's).
   # shellcheck disable=SC2086,SC2024
-  sudo env RUST_LOG=info "$AGENT" run --standalone --content-dir "$W/content" \
+  sudo env RUST_LOG=info "$AGENT" run "${CONTROL_PLANE[@]}" --content-dir "$W/content" \
     --alerts "$W/alerts.ndjson" --events "$W/events.jsonl" $flags > "$W/agent.log" 2>&1 &
   AGENT_SUDO_PID=$!
   for _ in $(seq 1 90); do
@@ -346,6 +363,9 @@ run_one() {
   wait_alerts_quiet "$n" "$W/alerts.ndjson"
   # Snapshot BEFORE stopping: the stop signal itself is a T1562.001 against the agent.
   cp "$W/alerts.ndjson" "$W/alerts.snapshot.ndjson" 2>/dev/null || : > "$W/alerts.snapshot.ndjson"
+  # Connected, one more upload tick (5 s) before the stop, so the console has the detections
+  # while they are fresh; the agent also drains its queue on the way out.
+  [ -n "$CONSOLE_URL" ] && sleep 6
   stop_agent "$AGENT_SUDO_PID" "$AGENT_PID"
   record_result "$n" ran "" "$rc" "$(seconds_since "$start")"
   echo "   script exited $rc, $(grep -c . "$W/alerts.snapshot.ndjson") alert line(s) collected"

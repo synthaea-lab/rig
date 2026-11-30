@@ -9,3 +9,5 @@
 !/reports/README.md
 # Bytecode of rig.py's imports (tools/riglib.py).
 __pycache__/
+# The lab console's secrets, certificates and logs (tools/lab_console.py).
+/.lab-console/

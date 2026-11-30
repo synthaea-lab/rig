@@ -50,23 +50,35 @@ class OrdinaryCommandsAreUnchanged(unittest.TestCase):
 
     def test_linux_run(self) -> None:
         self.assertEqual(
-            rig.run_command("debian12", LINUX, SOURCE, REPORT + "-partial", ["beacon", "lineage"]),
+            rig.run_command("debian12", LINUX, rig.RunPlan(SOURCE, REPORT + "-partial", ["beacon", "lineage"])),
             ["ssh", "debian12", "--command",
              f"SYNTHAEA_SOURCE='{SOURCE}' bash /synthaea/rig/runner/run-scenarios.sh "
              f"--machine debian12 --report {REPORT}-partial beacon lineage"])
 
     def test_linux_run_default_scenarios(self) -> None:
         self.assertEqual(
-            rig.run_command("debian12", LINUX, SOURCE, REPORT, [])[-1],
+            rig.run_command("debian12", LINUX, rig.RunPlan(SOURCE, REPORT, []))[-1],
             f"SYNTHAEA_SOURCE='{SOURCE}' bash /synthaea/rig/runner/run-scenarios.sh --machine debian12 --report {REPORT}")
 
     def test_windows_run(self) -> None:
         self.assertEqual(
-            rig.run_command("win11", WINDOWS, SOURCE, "2026-11-28-win11-partial", ["bits-job", "windows-container"]),
+            rig.run_command("win11", WINDOWS, rig.RunPlan(SOURCE, "2026-11-28-win11-partial", ["bits-job", "windows-container"])),
             ["winrm", "win11", "--shell", "powershell", "--command",
              f"try {{ & C:\\synthaea\\rig\\runner\\run-scenarios.ps1 -Machine win11 -Source '{SOURCE}' "
              "-Report 2026-11-28-win11-partial bits-job windows-container }"
              " catch { $_ | Out-String | Write-Output; exit 1 }"])
+
+    def test_linux_run_on_the_console(self) -> None:
+        link = rig.ConsoleLink("https://192.168.121.1:8443", "/tmp/synthaea-console-certs")
+        self.assertEqual(
+            rig.run_command("debian12", LINUX, rig.RunPlan(SOURCE, REPORT, ["beacon"], link))[-1],
+            f"SYNTHAEA_SOURCE='{SOURCE}' bash /synthaea/rig/runner/run-scenarios.sh --machine debian12 --report {REPORT} "
+            "--console https://192.168.121.1:8443 /tmp/synthaea-console-certs beacon")
+
+    def test_windows_run_on_the_console(self) -> None:
+        link = rig.ConsoleLink("https://192.168.121.1:8443", "C:\\synthaea-rig\\console-certs")
+        command = rig.run_command("win11", WINDOWS, rig.RunPlan(SOURCE, "r", [], link))[-1]
+        self.assertIn("-Console https://192.168.121.1:8443 -ConsoleCerts C:\\synthaea-rig\\console-certs", command)
 
     def test_windows_unpack(self) -> None:
         self.assertEqual(
