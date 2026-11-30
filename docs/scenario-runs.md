@@ -32,7 +32,7 @@ information with the rules the runner applies.
 | Column | Values | Effect |
 | --- | --- | --- |
 | `name` | scenario stem | The runner runs `<scenarios>/scenarios/<name>.sh`; the judge reads `<name>.yaml` |
-| `set` | `default` or `opt-in` | `default`: safe and self-contained, part of a plain `rig.py run`. `opt-in`: needs setup the runner does not do (the note says what); runs only when named |
+| `set` | `default`, `opt-in` or `gap` | `default`: safe and self-contained, part of a plain `rig.py run`. `opt-in`: needs setup the runner does not do (the note says what); runs only when named. `gap`: a sensor/rule gap the agent does not detect yet — its sidecar names the technique that should fire and its note the tracking issue — so it is a finding, not a pass or a fail, kept out of the gated default set and run only when named until the gap is closed |
 | `root` | `yes` or `no` | `yes` runs the script under `sudo` |
 | `needs` | space-separated | Each word is a command that must exist, `a/b` for "a or b", or `lsm:<name>` for an LSM that must be active in `/sys/kernel/security/lsm`. A missing need makes the scenario SKIP with the reason |
 | `min_kernel` | version | The oldest kernel the detection can work on; an older one makes it SKIP |
@@ -40,7 +40,7 @@ information with the rules the runner applies.
 | `env` | `KEY=VALUE ...` | Extra environment for the script |
 | `yara` | file names | YARA files from the scenarios directory, added to this run's content |
 | `settle` | seconds | Wait after the script before reading alerts; default 3 |
-| `note` | text | Why a scenario is opt-in, or what to know. It may contain `\|`; it is shown in the report |
+| `note` | text | Why a scenario is opt-in or a gap (with its tracking issue), or what to know. It may contain `\|`; it is shown in the report |
 
 A row such as:
 
@@ -65,7 +65,7 @@ Before any run, and with `--check`, [`check`](../runner/run-scenarios.sh) requir
 
 - every row has a `.sh` script and a `.yaml` sidecar with at least one readable
   expectation;
-- every `set` is `default` or `opt-in`;
+- every `set` is `default`, `opt-in` or `gap`;
 - every `yara` file exists in the scenarios directory;
 - every `.sh` script in the scenarios directory has a row, so a new scenario cannot be
   forgotten silently.
@@ -261,6 +261,17 @@ detail=
 `rig.py run` exits 1 when a scenario FAILed or ERRORed, 0 otherwise, and with the runner's
 own code when the runner failed.
 
+**Gap scenarios.** A `gap`-set scenario names, in its sidecar, the technique that *should*
+fire for the evasion it exercises, and in its note the issue tracking the sensor or rule gap.
+The judge is not told which scenarios are gaps — it has one table for all — so a gap run by
+name reads as a **FAIL** (`T1003.008 fired 0×, needs ≥1`), which is exactly the evidence that
+the gap is still open, and flips to PASS the day the agent closes it. What keeps a gap from
+reddening the gated lab is not a special verdict but the catalog: `gap` is left out of the
+default set, so a plain `rig.py run` never runs it. The deliberate choice here is to keep the
+judge's verdict table small rather than add a non-failing "known-gap" verdict; if gaps should
+instead appear in the default report as a distinct, non-failing status, that is a judge and
+report change (a `GAP` verdict threaded from the catalog `set`), not a catalog one.
+
 ## Runner options
 
 ```text
@@ -270,7 +281,7 @@ bash /synthaea/rig/runner/run-scenarios.sh [options] [scenario ...]
 | Option | Effect |
 | --- | --- |
 | (no names) | Every `default` scenario of the catalog |
-| `<name> ...` | Just these, opt-in ones included; an unknown name exits 2 |
+| `<name> ...` | Just these, opt-in and gap ones included; an unknown name exits 2 |
 | `--list` | Print each scenario with its set and expectations, run nothing |
 | `--check` | Validate the catalog against the scenarios directory, run nothing |
 | `--expectations FILE` | Print the expectations of a sidecar, run nothing |
