@@ -244,7 +244,7 @@ echo "   saved to $RUN/status.txt"
 
 # --- one scenario ----------------------------------------------------------------------
 # The running agent's two pids, set by start_agent: sudo's (the job to wait for) and the agent's
-# (the process to signal, its child).
+# (the process to signal, its child or grandchild).
 AGENT_SUDO_PID="" AGENT_PID=""
 
 seconds_since() { echo $(( $(date +%s) - $1 )); }
@@ -286,6 +286,11 @@ start_agent() {   # $1 = scenario, $2 = its run directory
     sleep 1
   done
   AGENT_PID=$(pgrep -P "$AGENT_SUDO_PID" | head -n1)
+  # From a terminal, sudo's `use_pty` puts a second sudo (its monitor) between the two:
+  # go down to the agent, or a scenario would signal sudo instead.
+  while [ -n "$AGENT_PID" ] && [ "$(cat "/proc/$AGENT_PID/comm" 2>/dev/null)" = sudo ]; do
+    AGENT_PID=$(pgrep -P "$AGENT_PID" | head -n1)
+  done
   AGENT_PID=${AGENT_PID:-$AGENT_SUDO_PID}
   if ! grep -q 'sensor-linux: listening' "$W/agent.log"; then
     stop_agent "$AGENT_SUDO_PID" "$AGENT_PID"
