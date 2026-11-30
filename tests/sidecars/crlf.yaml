@@ -1,0 +1,11 @@
+# A sidecar fixture for `python rig.py check`: both runners must read what the `# reads:` lines state.
+# reads: T1595|2|0
+# CRLF line endings (a sidecar edited on Windows): the trailing CR is a line ending, not part
+# of the technique, and the bash parser and the host judge both drop it.
+name: crlf
+expected_detections:
+  - technique: "T1595"
+    min_count: 2
+
+platforms:
+  - technique: T0000

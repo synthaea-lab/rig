@@ -45,6 +45,8 @@ function Reset-Fake {
         Alerts = @()
         Markers = @()
         Refuse = @()
+        # Mask phases (F, G): the scripted { ExitCode, Output } each mask returns.
+        MaskResults = @{}
     }
 }
 function Write-Section([string]$Title) { [void]$Fake.Calls.Add("section $Title") }
@@ -84,6 +86,17 @@ function Get-AgentLog($Agent) { $Fake.Log }
 function Get-Alerts($Agent) { @($Fake.Alerts) }
 function Get-EventTypeCounts($Agent) { @{ exec = 3; file_open = 2 } }
 function Test-Marker($Agent, [string]$Marker, [string]$Type) { $Fake.Markers -contains "$Marker/$Type" }
+# The mask phases run cargo test in the agent workspace, guarded by an env var; the fake
+# skips the workspace and env plumbing and just plays the scripted result for each mask.
+function Invoke-InAgentDirWithEnvRestored([string]$EnvName, [scriptblock]$Body) {
+    [void]$Fake.Calls.Add("mask-env $EnvName"); & $Body
+}
+function Invoke-KernelFileMaskTest([string]$Mask) {
+    [void]$Fake.Calls.Add("kernel-file-mask $Mask"); $Fake.MaskResults[$Mask]
+}
+function Invoke-KernelProcessMaskTest([string]$Mask) {
+    [void]$Fake.Calls.Add("kernel-process-mask $Mask"); $Fake.MaskResults[$Mask]
+}
 
 # -- Cases -------------------------------------------------------------------------------
 
@@ -161,5 +174,50 @@ Expect-Lines "B" "calls" @(
     "stop-agent B-probes-2", "stop-sessions synthaea408-probe-", "stop-sessions wtrace-"
 ) @($Fake.Calls)
 
+# F: the Kernel-File mask test passes and the bad mask is rejected as expected.
+Reset-Fake
+$Fake.MaskResults = @{
+    "0x1480" = [pscustomobject]@{ ExitCode = 0; Output = "running 1 test`ntest result: ok" }
+    "0x1E80" = [pscustomobject]@{ ExitCode = 101; Output = "running 1 test`nmask validation failed: unexpected Kernel-File IDs: [10]`ntest result: FAILED" }
+}
+Invoke-KernelFileMaskPhase *> $null
+Expect-Lines "F pass" "results" @(
+    "[PASS] #708 0x1480 emits only Kernel-File IDs 12, 26, 30: real ETW session; create/write/rename/delete observed; running 1 test; test result: ok"
+    "[PASS] #708 bad mask 0x1E80 is rejected by the same assertion: the test saw Kernel-File IDs outside 12, 26, 30 under the wider mask, as expected; running 1 test; mask validation failed: unexpected Kernel-File IDs: [10]; test result: FAILED"
+) (Get-ResultLines)
+Expect-Lines "F pass" "calls" @(
+    "section F. #708 Kernel-File keyword mask", "mask-env SYNTHAEA_KERNEL_FILE_MASK"
+    "kernel-file-mask 0x1480", "kernel-file-mask 0x1E80"
+) @($Fake.Calls)
+
+# F: the test fails, and the bad mask exits non-zero but without the expected failure,
+# so the rejection is not proven - both verdicts FAIL.
+Reset-Fake
+$Fake.MaskResults = @{
+    "0x1480" = [pscustomobject]@{ ExitCode = 101; Output = "running 1 test`nassertion failed`ntest result: FAILED" }
+    "0x1E80" = [pscustomobject]@{ ExitCode = 101; Output = "running 1 test`ntest result: FAILED" }
+}
+Invoke-KernelFileMaskPhase *> $null
+Expect-Lines "F fail" "results" @(
+    "[FAIL] #708 0x1480 emits only Kernel-File IDs 12, 26, 30: cargo test exit 101; running 1 test; assertion failed; test result: FAILED"
+    "[FAIL] #708 bad mask 0x1E80 is rejected by the same assertion: exit 101, expected the failure 'unexpected Kernel-File IDs' (a 'missing' failure or a session problem does not prove the bad mask lets extra IDs through); running 1 test; test result: FAILED"
+) (Get-ResultLines)
+
+# G: the Kernel-Process mask test passes and the wider mask is rejected as expected.
+Reset-Fake
+$Fake.MaskResults = @{
+    "0x50" = [pscustomobject]@{ ExitCode = 0; Output = "running 1 test`ntest result: ok" }
+    "0x70" = [pscustomobject]@{ ExitCode = 101; Output = "running 1 test`nmask validation failed: unexpected Kernel-Process thread IDs: [3]`ntest result: FAILED" }
+}
+Invoke-KernelProcessMaskPhase *> $null
+Expect-Lines "G pass" "results" @(
+    "[PASS] #726 0x50 delivers process start/stop and image load, no thread events: real ETW session; child process and own threads; running 1 test; test result: ok"
+    "[PASS] #726 mask 0x70 (adds THREAD) is rejected by the same assertion: thread events 3/4 arrived under the wider mask, as expected; running 1 test; mask validation failed: unexpected Kernel-Process thread IDs: [3]; test result: FAILED"
+) (Get-ResultLines)
+Expect-Lines "G pass" "calls" @(
+    "section G. #726 Kernel-Process keyword mask", "mask-env SYNTHAEA_KERNEL_PROCESS_MASK"
+    "kernel-process-mask 0x50", "kernel-process-mask 0x70"
+) @($Fake.Calls)
+
 if ($failures) { throw "runner/windows/validate-admin.ps1 phases:`n$($failures -join "`n")" }
-Write-Output "runner/windows/validate-admin.ps1: phases A and B record the expected results and calls"
+Write-Output "runner/windows/validate-admin.ps1: phases A, B, F and G record the expected results and calls"

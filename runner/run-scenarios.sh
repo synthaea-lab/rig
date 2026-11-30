@@ -16,8 +16,8 @@
 # copying the file).
 #
 # Options:
-#   (no names)        every `default` scenario of runner/scenarios.conf
-#   <name> ...        just these (opt-in ones included)
+#   (no names)        every `default` scenario of runner/scenarios.conf (not `opt-in`/`gap`)
+#   <name> ...        just these (opt-in and gap ones included)
 #   --list            print the catalog with each scenario's expectations, run nothing
 #   --check           validate the catalog against the scenarios directory, run nothing
 #                     (works on any host with bash: `just test lab` runs it)
@@ -123,8 +123,11 @@ load_catalog "$CATALOG"
 
 # Prints `technique|min_count|tolerance` per expected detection of a sidecar. The sidecars
 # keep to the documented shape (synthaea-lab/scenarios README), which is all this reads.
+# This must read a sidecar as the host judge does (tools/judge.py sidecar_expectations),
+# which `python rig.py check` holds it to; tests/sidecars/ pins the shapes they agree on.
 expectations() {
   awk '
+    { sub(/\r$/, "") }   # a CRLF sidecar: a trailing CR is a line ending, not data (as the judge drops it)
     /^expected_detections:/ { inb = 1; next }
     inb && /^[^ \t#-]/      { inb = 0 }
     inb {
@@ -156,12 +159,12 @@ check() {
     else
       echo "catalog: $n has no $SCEN_DIR/$n.yaml"; bad=1
     fi
-    case $(catalog_get "$n" set) in default|opt-in) ;; *) echo "catalog: $n: set must be default or opt-in"; bad=1 ;; esac
+    case $(catalog_get "$n" set) in default|opt-in|gap) ;; *) echo "catalog: $n: set must be default, opt-in or gap"; bad=1 ;; esac
     for f in $(catalog_get "$n" yara); do [ -f "$SCEN_DIR/$f" ] || { echo "catalog: $n: no $SCEN_DIR/$f"; bad=1; }; done
   done
   for f in "$SCEN_DIR"/*.sh; do
     n=$(basename "$f" .sh)
-    catalog_lists "$n" || { echo "catalog: $n.sh is not in runner/scenarios.conf (add a row, default or opt-in)"; bad=1; }
+    catalog_lists "$n" || { echo "catalog: $n.sh is not in runner/scenarios.conf (add a row, default, opt-in or gap)"; bad=1; }
   done
   [ "$bad" = 0 ] && echo "run-scenarios: catalog OK (${#ORDER[@]} scenarios, $SCEN_DIR)"
   return "$bad"
