@@ -12,8 +12,9 @@ The verdicts are README.md's results table, applied in this order (docs/scenario
     PASS        otherwise
 
 Follow-ups (FOLLOW_UPS: the escalation record the agent adds on top of detections, and the
-response posture it records at start) are listed apart and never judged, unless the scenario expects them. Both runners' results go through
-this module, on the host, so a Linux and a Windows verdict cannot mean different things.
+response posture it records at start) are listed apart and never judged, unless the scenario
+expects them. Both runners' results go through this module, on the host, so a Linux and a
+Windows verdict cannot mean different things.
 """
 
 from __future__ import annotations
