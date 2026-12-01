@@ -73,8 +73,8 @@ function Initialize-LabSession {
   <#
     Per-session prep before Start-LabMachine (vup), in order:
       1. wsl --shutdown  -- the boxes ask for 4 GB; reclaim it from WSL first
-      2. check an rsync is on PATH (Vagrant needs one for the synced folder --
-         Git for Windows ships one, or `choco install rsync` / `winget install cwRsync`)
+      2. check an rsync is on PATH (Vagrant needs one for the synced folder;
+         `choco install rsync` provides it)
       3. (re)assert the switch env var
       4. warn when too little RAM is free for the VM to start
   #>
@@ -86,7 +86,7 @@ function Initialize-LabSession {
   if ($rsync) {
     Write-Host "rsync: $($rsync.Source)" -ForegroundColor Green
   } else {
-    Write-Warning "no rsync on PATH -- `vagrant up` will fail to sync the repo. Install cwRsync or Git-for-Windows rsync."
+    Write-Warning 'no rsync on PATH -- vagrant up will fail to sync the repo. Run, elevated: choco install rsync'
   }
   $env:VAGRANT_HYPERV_SWITCH = "Default Switch"
   Write-Host "VAGRANT_HYPERV_SWITCH = $env:VAGRANT_HYPERV_SWITCH" -ForegroundColor Green
