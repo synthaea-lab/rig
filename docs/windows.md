@@ -50,6 +50,15 @@ follows the Linux
   triples, only for a scenario without a sidecar, and the judge reads that cell then. There are no `root`, `needs`, `min_kernel`, `agent_flags`,
   `env`, `yara` or `settle` columns, so the Windows runner never SKIPs and always settles for
   3 s.
+  The `set` values are the same as on Linux (`default`, `opt-in`, `gap`, `benign`). The
+  **benign** set (the no-false-kills corpus, roadmap.md section 2) needs no runner change: a
+  benign row is kept out of the default run like `opt-in`/`gap` (the runner selects `default`
+  only) and runs when named, its sidecar's empty `expected_detections` makes the host judge
+  report any alert as `unexpected` (a false-positive finding, non-failing), exactly as on Linux.
+  Because the Windows runner has no `needs` column and never SKIPs, a benign scenario whose
+  optional tool is absent **self-skips**: it prints `SKIP: <reason>` and exits 0, so it is
+  judged a clean run that raised nothing rather than an error. (A Linux benign scenario SKIPs
+  through the catalog's `needs` column instead.)
 - **Configuration.** Each scenario's agent gets its own `agent.toml`, written by
   `New-LabAgentConfig` from [`runner/lab-agent.toml.template`](../runner/lab-agent.toml.template):
   the control plane is a `.invalid` host, logs, state and certificates live under the
@@ -174,8 +183,15 @@ powershell -ExecutionPolicy Bypass -File vagrant\hyperv\bootstrap.ps1
 [`bootstrap.ps1`](../vagrant/hyperv/bootstrap.ps1) enables the Hyper-V feature (a reboot
 may be needed, then re-run it), adds you to *Hyper-V Administrators*, installs Vagrant if
 missing, and checks that the *Default Switch* exists. You also need an `rsync` on `PATH` for
-Linux guests: Git for Windows ships one in `C:\Program Files\Git\usr\bin`, or install
-cwRsync.
+Linux guests. With [Chocolatey](https://chocolatey.org/install), in an elevated shell:
+
+```powershell
+choco install rsync
+```
+
+That package is cwRsync. Neither of two other sources provided one when checked on
+2026-12-01: a Git for Windows 2.55.0 install has no `usr\bin\rsync.exe`, and
+`winget search cwRsync` finds no package.
 
 Every command that touches a VM (`up`, `halt`, `ssh`, `rsync`, `destroy`) needs an elevated
 shell; `rig.py` sets `VAGRANT_HYPERV_SWITCH=Default Switch` to skip the switch prompt. With a
