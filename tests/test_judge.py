@@ -114,6 +114,11 @@ class Bounds(unittest.TestCase):
         self.assertEqual((verdict.status, verdict.unexpected), (PASS, ()))
         self.assertEqual(verdict.follow_ups, (("RESPONSE-ESCALATE", 2),))
 
+    def test_the_response_posture_recorded_at_start_is_a_follow_up(self) -> None:
+        verdict = self.judge("T1059", "T1059", "T1486", "RESPONSE-POLICY")
+        self.assertEqual((verdict.status, verdict.unexpected), (PASS, ()))
+        self.assertEqual(verdict.follow_ups, (("RESPONSE-POLICY", 1),))
+
     def test_a_follow_up_the_sidecar_expects_is_judged(self) -> None:
         expected = sidecar_expectations("expected_detections:\n  - technique: RESPONSE-ESCALATE\n")
         verdict = judge_alerts(alerts("RESPONSE-ESCALATE", "RESPONSE-ESCALATE"), expected, 0)

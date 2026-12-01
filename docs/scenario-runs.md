@@ -243,8 +243,9 @@ sidecar order, with a count of 0 for one that never fired; `unexpected` and `fol
 sorted by technique.
 
 **Follow-ups.** The agent adds a `RESPONSE-ESCALATE` record on top of detections when it
-escalates a process. It accompanies most scenarios and is not a detection in its own right,
-so it is listed apart as a follow-up and never judged, unless a sidecar expects it, in which
+escalates a process, and the Linux agent records its response posture as one
+`RESPONSE-POLICY` line at every start (agent#460), so that line is in every Linux scenario's
+alerts. Neither is a detection in its own right, so they are listed apart as a follow-up and never judged, unless a sidecar expects it, in which
 case it is counted like any other technique. The follow-up list is `FOLLOW_UPS` in the
 judge.
 
