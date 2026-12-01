@@ -50,6 +50,15 @@ follows the Linux
   triples, only for a scenario without a sidecar, and the judge reads that cell then. There are no `root`, `needs`, `min_kernel`, `agent_flags`,
   `env`, `yara` or `settle` columns, so the Windows runner never SKIPs and always settles for
   3 s.
+  The `set` values are the same as on Linux (`default`, `opt-in`, `gap`, `benign`). The
+  **benign** set (the no-false-kills corpus, roadmap.md section 2) needs no runner change: a
+  benign row is kept out of the default run like `opt-in`/`gap` (the runner selects `default`
+  only) and runs when named, its sidecar's empty `expected_detections` makes the host judge
+  report any alert as `unexpected` (a false-positive finding, non-failing), exactly as on Linux.
+  Because the Windows runner has no `needs` column and never SKIPs, a benign scenario whose
+  optional tool is absent **self-skips**: it prints `SKIP: <reason>` and exits 0, so it is
+  judged a clean run that raised nothing rather than an error. (A Linux benign scenario SKIPs
+  through the catalog's `needs` column instead.)
 - **Configuration.** Each scenario's agent gets its own `agent.toml`, written by
   `New-LabAgentConfig` from [`runner/lab-agent.toml.template`](../runner/lab-agent.toml.template):
   the control plane is a `.invalid` host, logs, state and certificates live under the
