@@ -186,8 +186,9 @@ applies this table and nothing else
 | ERROR | The agent did not start, or the scenario script exited non-zero |
 | SKIP | The guest lacks something the scenario needs (a command, an LSM, a kernel version); the reason is shown |
 
-`RESPONSE-ESCALATE`, the escalation record the agent adds to every detection, is listed per
-scenario but not judged unless a sidecar expects it.
+`RESPONSE-ESCALATE`, the escalation record the agent adds to every detection, and
+`RESPONSE-POLICY`, the response posture the Linux agent records at start, are listed per
+scenario but not judged unless a sidecar expects them.
 
 Reports are not committed by default. A report contains what the guest saw (hostname, paths,
 process IDs, commits); review it before sharing.
