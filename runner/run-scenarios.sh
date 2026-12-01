@@ -265,12 +265,14 @@ AGENT_SUDO_PID="" AGENT_PID=""
 
 seconds_since() { echo $(( $(date +%s) - $1 )); }
 
-# The content the agent loads: the rules checkout, plus the scenario's own YARA file(s).
+# The content the agent loads: the rules checkout, plus the scenario's own YARA file(s). The IOC
+# feeds sit at content/ioc, a sibling of content/rules, because the intel engine reads them there.
 stage_content() {   # $1 = scenario, $2 = its run directory
   local n=$1 W=$2 f
   cp -r "$ROOT/rules/sigma" "$ROOT/rules/yara" "$W/content/rules/" 2>/dev/null
   mkdir -p "$W/content/rules/yara"
   for f in $(catalog_get "$n" yara); do cp "$PLATFORM_DIR/$f" "$W/content/rules/yara/"; done
+  [ -d "$ROOT/rules/ioc" ] && cp -r "$ROOT/rules/ioc" "$W/content/ioc"
   chmod -R a+rX "$W"
 }
 
