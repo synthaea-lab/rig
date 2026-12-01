@@ -78,7 +78,7 @@ On every host: Python 3.10 or later (standard library only), git and
 | Host | Provider | Setup |
 | --- | --- | --- |
 | Linux x86_64 | `libvirt` | KVM and libvirt (`sudo apt install qemu-kvm libvirt-daemon-system libvirt-dev`, or your distribution's packages), `vagrant plugin install vagrant-libvirt`, your user in the `libvirt` group, `rsync` |
-| Windows | `hyperv` | Once, in an elevated PowerShell from the rig: `powershell -ExecutionPolicy Bypass -File vagrant\hyperv\bootstrap.ps1` (Hyper-V, the *Hyper-V Administrators* group, Vagrant, the Default Switch). An `rsync` on `PATH`: Git for Windows ships one in `C:\Program Files\Git\usr\bin`, or `winget install cwRsync`. Every command that touches a VM runs from an elevated shell |
+| Windows | `hyperv` | Once, in an elevated PowerShell from the rig: `powershell -ExecutionPolicy Bypass -File vagrant\hyperv\bootstrap.ps1` (Hyper-V, the *Hyper-V Administrators* group, Vagrant, the Default Switch). An `rsync` on `PATH`: `choco install rsync` ([details](docs/windows.md)). Every command that touches a VM runs from an elevated shell |
 | macOS, Apple Silicon | `qemu` | `brew install qemu`, `vagrant plugin install vagrant-qemu`. arm64 guests only: no Windows and no Arch |
 | Intel macOS, or any x86_64 host | `virtualbox` | VirtualBox 7.x. The default on Intel macOS; elsewhere, select it with `RIG_PROVIDER=virtualbox` |
 
