@@ -174,8 +174,15 @@ powershell -ExecutionPolicy Bypass -File vagrant\hyperv\bootstrap.ps1
 [`bootstrap.ps1`](../vagrant/hyperv/bootstrap.ps1) enables the Hyper-V feature (a reboot
 may be needed, then re-run it), adds you to *Hyper-V Administrators*, installs Vagrant if
 missing, and checks that the *Default Switch* exists. You also need an `rsync` on `PATH` for
-Linux guests: Git for Windows ships one in `C:\Program Files\Git\usr\bin`, or install
-cwRsync.
+Linux guests. With [Chocolatey](https://chocolatey.org/install), in an elevated shell:
+
+```powershell
+choco install rsync
+```
+
+That package is cwRsync. Neither of two other sources provided one when checked on
+2026-12-01: a Git for Windows 2.55.0 install has no `usr\bin\rsync.exe`, and
+`winget search cwRsync` finds no package.
 
 Every command that touches a VM (`up`, `halt`, `ssh`, `rsync`, `destroy`) needs an elevated
 shell; `rig.py` sets `VAGRANT_HYPERV_SWITCH=Default Switch` to skip the switch prompt. With a
