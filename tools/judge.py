@@ -11,8 +11,8 @@ The verdicts are README.md's results table, applied in this order (docs/scenario
     UNEXPECTED  otherwise, a technique fired that the scenario does not expect
     PASS        otherwise
 
-Follow-ups (FOLLOW_UPS, the escalation record the agent adds on top of detections) are listed
-apart and never judged, unless the scenario expects them. Both runners' results go through
+Follow-ups (FOLLOW_UPS: the escalation record the agent adds on top of detections, and the
+response posture it records at start) are listed apart and never judged, unless the scenario expects them. Both runners' results go through
 this module, on the host, so a Linux and a Windows verdict cannot mean different things.
 """
 
@@ -34,7 +34,9 @@ SKIP = "SKIP"
 VERDICTS = (PASS, UNEXPECTED, FAIL, ERROR, SKIP)
 # The verdicts that make a run fail. UNEXPECTED does not, on purpose (docs/reports.md).
 FAILING = frozenset({FAIL, ERROR})
-FOLLOW_UPS = frozenset({"RESPONSE-ESCALATE"})
+# RESPONSE-ESCALATE: the escalation record the agent adds on top of detections.
+# RESPONSE-POLICY: the response posture the Linux agent records once at every start (agent#460).
+FOLLOW_UPS = frozenset({"RESPONSE-ESCALATE", "RESPONSE-POLICY"})
 
 # Every `"technique":"..."` in an alert line counts, as the runners always counted them.
 TECHNIQUE_FIELD = re.compile(r'"technique"\s*:\s*"([^"]*)"')
