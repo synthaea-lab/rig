@@ -4,6 +4,7 @@ a browser may sign in from, and how a guest's gateway is read."""
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -40,6 +41,35 @@ class NamesTest(unittest.TestCase):
 
     def test_gives_each_machine_its_own_enrollment_id(self) -> None:
         self.assertEqual(lab_console.enrollment_id("debian12"), "lab-debian12")
+
+
+class EnrollmentCaEnvTest(unittest.TestCase):
+    """The console is handed the dev CA to sign self-enrolled certificates with — the same CA nginx
+    trusts — only once that CA has been made."""
+
+    def test_is_empty_before_the_ca_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            original = lab_console.STATE_DIR
+            lab_console.STATE_DIR = Path(tmp)
+            try:
+                self.assertEqual(lab_console.enrollment_ca_env(), {})
+            finally:
+                lab_console.STATE_DIR = original
+
+    def test_carries_the_ca_certificate_and_key_once_made(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            original = lab_console.STATE_DIR
+            lab_console.STATE_DIR = Path(tmp)
+            try:
+                certs = lab_console.certs_dir()
+                certs.mkdir(parents=True)
+                (certs / "ca.crt").write_text("CERT-PEM", encoding="ascii")
+                (certs / "ca.key").write_text("KEY-PEM", encoding="ascii")
+                env = lab_console.enrollment_ca_env()
+                self.assertEqual(env["ENROLLMENT_CA_CERT_PEM"], "CERT-PEM")
+                self.assertEqual(env["ENROLLMENT_CA_KEY_PEM"], "KEY-PEM")
+            finally:
+                lab_console.STATE_DIR = original
 
 
 class GatewayTest(unittest.TestCase):

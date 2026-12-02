@@ -535,18 +535,22 @@ GUEST_CONSOLE_CERTS = {"linux": "/tmp/synthaea-console-certs", "windows": "C:\\s
 
 
 def connect_guest(target: Machine, guest: Guest, state: lab_console.ConsoleState) -> ConsoleLink:
-    """Enrolls the machine in the lab console, puts its certificates in the guest, and says
-    where the guest reaches the console: its default gateway, which is this host."""
-    certs = lab_console.enroll(state, target.name)
+    """Enrolls the machine in the lab console, puts what it needs in the guest, and says where the
+    guest reaches the console: its default gateway, which is this host. Linux guests self-enrol:
+    they receive the CA and a one-time token and run `cli enroll` to be issued their own
+    certificate (the production bootstrap path). Windows guests still take a pre-placed certificate
+    until the guest enroll flow is built there too."""
     remote = GUEST_CONSOLE_CERTS[guest.os]
     if guest.windows:
+        bundle = lab_console.enroll(state, target.name)
         vagrant_run(*guest.shell(target.name, guest.command("Remove-Item", Flag("-Recurse"), Flag("-Force"),
                                                             Flag("-ErrorAction"), "SilentlyContinue", remote)))
+        vagrant_run("upload", str(bundle), remote, target.name)
     else:
+        bundle = lab_console.enrollment_bundle(state, target.name)
         vagrant_run(*guest.shell(target.name, f"rm -rf {remote}"))
-    vagrant_run("upload", str(certs), remote, target.name)
-    if not guest.windows:
-        vagrant_run(*guest.shell(target.name, f"chmod 700 {remote} && chmod 600 {remote}/client.key"))
+        vagrant_run("upload", str(bundle), remote, target.name)
+        vagrant_run(*guest.shell(target.name, f"chmod 700 {remote} && chmod 600 {remote}/token"))
     return ConsoleLink(f"https://{guest_gateway(target.name, guest)}:{lab_console.PROXY_PORT}", remote)
 
 

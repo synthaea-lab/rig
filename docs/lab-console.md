@@ -25,7 +25,7 @@ on the host:
 | Database | PostgreSQL 15 in a container (`synthaea-lab-console-db`), its data in the `synthaea-lab-console-data` volume | `127.0.0.1:5437` |
 | Console | The server's dev server (`next dev`), on every address of the host so it can be opened from the network | `:3300` (`RIG_CONSOLE_PORT`) |
 | Proxy | The server's own `nginx.conf` in a container (`synthaea-lab-console-proxy`), pointed at the console, checking the agents' client certificates | `:8443` |
-| Certificates | A dev CA, the proxy's certificate (every address of the host in its names) from `server/scripts/generate-dev-certs.sh`, and one client certificate per machine, CN `lab-<machine>` | `.lab-console/certs/` |
+| Certificates | A dev CA and the proxy's certificate (every address of the host in its names) from `server/scripts/generate-dev-certs.sh`. The same dev CA is the console's enrollment CA (`ENROLLMENT_CA_*_PEM`): a Linux guest self-enrols and is issued a certificate the proxy already trusts. A Windows guest still takes a pre-placed client certificate, CN `lab-<machine>` | `.lab-console/certs/` |
 | Organization | "Synthaea lab", and the user `lab@synthaea.lab`, made once through the console's API as [README-SETUP.md](https://github.com/synthaea-lab/server/blob/main/README-SETUP.md) does by hand | `.lab-console/state.json` |
 
 `.lab-console/` (ignored by git, excluded from every sync to a guest) holds the secrets, the CA
@@ -33,9 +33,13 @@ key, the lab password and the console's log (`console.log`).
 
 ## What a connected run does
 
-1. **Enrolls the machine** in the lab organization (`POST /api/enrollment`, id `lab-<machine>`)
-   and copies its CA and client certificate into the guest (`/tmp/synthaea-console-certs`,
-   `C:\synthaea-rig\console-certs`).
+1. **Enrols the machine.** A Linux guest self-enrols the way a production agent does: the console
+   mints a one-time token (`POST /api/enrollment/tokens`), the guest receives it with the CA
+   (`/tmp/synthaea-console-certs`) and runs `cli enroll`, which generates the host's keypair, sends
+   a CSR to `POST /api/v1/enroll`, and writes the issued certificate — the host's key never leaves
+   it, and the server picks the enrollment id. A Windows guest instead takes a pre-placed
+   certificate (`POST /api/enrollment`, id `lab-<machine>`, into `C:\synthaea-rig\console-certs`)
+   until the guest `cli enroll` flow is built there too.
 2. **Finds the host** from the guest: its default gateway (`192.168.121.1` on libvirt).
 3. **Runs the runner with `--console <url> <certs>`** (`-Console`, `-ConsoleCerts` on Windows).
    Each scenario's agent starts with `--server`, `--ca-cert`, `--cert` and `--key` instead of
