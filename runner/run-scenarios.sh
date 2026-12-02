@@ -233,7 +233,11 @@ missing_need() {   # prints the first unmet need of a scenario, if any
   for need in $(catalog_get "$n" needs); do
     case $need in
       lsm:*) grep -qw "${need#lsm:}" /sys/kernel/security/lsm 2>/dev/null || { echo "LSM ${need#lsm:} not active (lsm=$(cat /sys/kernel/security/lsm 2>/dev/null))"; return; } ;;
-      *) ok=0; for alt in ${need//\// }; do command -v "$alt" >/dev/null 2>&1 && ok=1; done
+      *) ok=0; for alt in ${need//\// }; do
+           # sbin is not on every guest user's PATH (Debian under vagrant): capsh, setcap and
+           # the firewall tools live there.
+           if { command -v "$alt" >/dev/null 2>&1 || [ -x "/usr/sbin/$alt" ] || [ -x "/sbin/$alt" ]; }; then ok=1; fi
+         done
          [ "$ok" = 1 ] || { echo "command ${need//\// or } not installed"; return; } ;;
     esac
   done
