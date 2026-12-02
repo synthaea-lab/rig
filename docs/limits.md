@@ -8,9 +8,9 @@ What the rig does not do, or does only partly. Each item says what it means for 
   reports. Other rows were validated before the current runner existed, or not at all
   ([machine-matrix.md](machine-matrix.md#validation-status)). Re-run and commit a report before
   quoting a result for them.
-- **Two Windows scenarios have no sidecars.** The opt-in `bits-job` and `windows-container`
-  keep their expectations in the Windows catalog's `expect` column, copied from each script's
-  header, so they can drift from the script.
+- **One Windows scenario has no sidecar.** The opt-in `windows-container` keeps its
+  expectations in the Windows catalog's `expect` column, copied from the script's header, so
+  they can drift from the script.
 - **No macOS guest.** No Vagrant box exists for macOS; the EndpointSecurity sensors are tested
   on real hardware, outside the rig.
 - **Rocky Linux 9 is replay-only.** It has no LLVM recent enough to build the probes, so an
