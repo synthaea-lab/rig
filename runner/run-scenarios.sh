@@ -206,6 +206,7 @@ check >/dev/null || { check; die "fix the catalog first"; }
 [ -f "$STATE/build-info" ] || die_env "no $STATE/build-info: build first (python rig.py build <machine>)"
 AGENT=$(sed -n 's/^agent_bin=//p' "$STATE/build-info")
 [ -x "$AGENT" ] || die_env "agent binary $AGENT missing: build first (python rig.py build <machine>)"
+CLI=$(sed -n 's/^cli_bin=//p' "$STATE/build-info")
 [ -f /etc/synthaea/agent.toml ] || die_env "/etc/synthaea/agent.toml missing (agent-build.sh installs it)"
 [ -d "$ROOT/rules/sigma" ] || die_env "$ROOT/rules missing: the run uses the rules checkout as content"
 sudo -n true 2>/dev/null || die_env "needs passwordless sudo (the lab boxes have it)"
@@ -278,6 +279,46 @@ stage_content() {   # $1 = scenario, $2 = its run directory
   for f in $(catalog_get "$n" yara); do cp "$PLATFORM_DIR/$f" "$W/content/rules/yara/"; done
   [ -d "$ROOT/rules/ioc" ] && cp -r "$ROOT/rules/ioc" "$W/content/ioc"
   chmod -R a+rX "$W"
+}
+
+# Self-enrol against the lab console: generate this host's keypair, send a CSR with the one-time
+# token, and write the issued certificate to $CONSOLE_CERTS/client.{crt,key} — the production
+# bootstrap path (`cli enroll`), proven end to end, instead of a certificate pre-placed on the host.
+# A no-op when there is no console; runs once (skipped when the certificate already exists).
+enroll_agent() {
+  [ -z "$CONSOLE_URL" ] && return
+  [ -f "$CONSOLE_CERTS/client.crt" ] && return
+  [ -x "$CLI" ] || die_env "cli binary $CLI missing: rebuild (python rig.py build $MACHINE)"
+  [ -f "$CONSOLE_CERTS/token" ] || die_env "no enrolment token at $CONSOLE_CERTS/token (rig.py uploads it)"
+  local toml=$CONSOLE_CERTS/enroll-agent.toml
+  # cli enroll reads control_plane_url, ca_cert and the certificate/key output paths from a config.
+  # Every path is absolute (config::load requires it); the log/state/ipc paths are unused by enroll
+  # but must parse, so they point inside the certs directory.
+  cat > "$toml" <<TOML
+schema_version = 1
+[server]
+control_plane_url = "$CONSOLE_URL"
+mtls_cert = "$CONSOLE_CERTS/client.crt"
+mtls_key = "$CONSOLE_CERTS/client.key"
+ca_cert = "$CONSOLE_CERTS/ca.crt"
+mtls_passphrase = "envvar:SYNTHAEA_MTLS_PASSPHRASE"
+[log]
+dir = "$CONSOLE_CERTS/log"
+level = "info"
+max_mb = 64
+[storage]
+state_dir = "$CONSOLE_CERTS/state"
+spool_max_mb = 64
+[ipc]
+endpoint = "$CONSOLE_CERTS/agent.sock"
+[resources]
+worker_threads = 0
+max_reconnect_backoff_ms = 60000
+TOML
+  echo "== enrolling against the lab console ($CONSOLE_URL)"
+  "$CLI" --config "$toml" enroll --token "$(cat "$CONSOLE_CERTS/token")" --hostname "$MACHINE" \
+    > "$RUN/enroll.log" 2>&1 || { strip_colors < "$RUN/enroll.log"; die "cli enroll failed (see $RUN/enroll.log)"; }
+  strip_colors < "$RUN/enroll.log"
 }
 
 # How the agent reaches a control plane: standalone (none), or the lab console with this
@@ -449,6 +490,10 @@ write_run_file() {   # $1 = the run file, $2 = the run's seconds
     run_dir "$(json_string "$RUN")" \
     scenarios "$(scenario_results)" > "$1"
 }
+
+# Self-enrol once (no-op without a console), so every scenario's agent presents an issued
+# certificate: the production bootstrap path, before the first scenario runs.
+enroll_agent
 
 T0=$(date +%s)
 for n in "${NAMES[@]}"; do

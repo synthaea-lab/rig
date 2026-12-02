@@ -158,11 +158,26 @@ def start_database(state: ConsoleState) -> None:
     raise RigError(f"the lab console's database did not start (docker logs {DB_CONTAINER})")
 
 
+def enrollment_ca_env() -> dict[str, str]:
+    """The enrollment CA the console signs agent certificates with: the lab's own dev CA, the same
+    one nginx trusts as `ssl_client_certificate`, so a self-enrolled certificate is accepted at the
+    mTLS proxy with no second trust anchor. Empty until `make_certificates()` has produced the CA;
+    `up()` makes the CA before the console starts so the console reads it at boot."""
+    ca_cert, ca_key = certs_dir() / "ca.crt", certs_dir() / "ca.key"
+    if not (ca_cert.exists() and ca_key.exists()):
+        return {}
+    return {
+        "ENROLLMENT_CA_CERT_PEM": ca_cert.read_text(encoding="ascii"),
+        "ENROLLMENT_CA_KEY_PEM": ca_key.read_text(encoding="ascii"),
+    }
+
+
 def console_env(state: ConsoleState) -> dict[str, str]:
     addresses = host_addresses()
     base = f"http://{addresses[0] if addresses else 'localhost'}:{CONSOLE_PORT}"
     env = {
         **os.environ,
+        **enrollment_ca_env(),
         "DATABASE_URL": database_url(state),
         "BETTER_AUTH_SECRET": state.auth_secret,
         "NEXTAUTH_SECRET": state.auth_secret,
@@ -324,10 +339,12 @@ def up() -> ConsoleState:
     save_state(state)
     start_database(state)
     migrate_schema(state)
+    # The CA is made before the console starts: the console reads it (ENROLLMENT_CA_*_PEM, via
+    # console_env) at boot to sign self-enrolled agent certificates.
+    make_certificates()
     start_console(state)
     wait_healthy()
     bootstrap(state)
-    make_certificates()
     start_proxy(state)
     return state
 
@@ -339,13 +356,44 @@ def down() -> None:
 
 
 def enroll(state: ConsoleState, machine: str) -> Path:
-    """Enrolls `machine` in the lab organization and returns the directory of its certificates."""
+    """Enrolls `machine` by pre-placing an operator-signed certificate (the Windows path, until the
+    guest `cli enroll` flow is built there too) and returns the directory of its certificates."""
     certs = client_certificate(machine)
     session = Session()
     session.sign_in(state)
     agent = {"enrollmentId": enrollment_id(machine), "hostname": machine, "version": "lab"}
     session.call("POST", "/api/enrollment", agent)
     return certs
+
+
+# The enrollment token's lifetime: long enough for a guest to run `cli enroll` once, short enough
+# that a token left in a wiped guest directory is worthless by the next run.
+ENROLLMENT_TOKEN_TTL_SECONDS = 3600
+
+
+def mint_enrollment_token(state: ConsoleState, machine: str) -> str:
+    """Mints a one-time enrollment token through the admin API, exactly as an operator would before
+    handing it to a new agent. The agent presents it to `POST /api/v1/enroll` to be issued its own
+    certificate; the server, not the console, picks the enrollment id."""
+    session = Session()
+    session.sign_in(state)
+    answer = session.call("POST", "/api/enrollment/tokens",
+                          {"maxUses": 1, "ttlSeconds": ENROLLMENT_TOKEN_TTL_SECONDS, "label": f"lab {machine}"})
+    return answer["token"]
+
+
+def enrollment_bundle(state: ConsoleState, machine: str) -> Path:
+    """The real self-enrolment path (Linux): a directory with the console's CA and a fresh one-time
+    token. The guest runs `cli enroll` with these to generate its own keypair, send a CSR, and be
+    issued a certificate by the console — the production bootstrap flow, proven end to end. Unlike
+    the pre-placed path, no client certificate is made here; the guest's key never leaves it."""
+    out = certs_dir() / machine
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy(certs_dir() / "ca.crt", out / "ca.crt")
+    token_file = out / "token"
+    token_file.write_text(mint_enrollment_token(state, machine), encoding="ascii")
+    token_file.chmod(0o600)
+    return out
 
 
 def group_detections(state: ConsoleState) -> None:

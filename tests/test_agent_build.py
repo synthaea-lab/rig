@@ -21,17 +21,19 @@ from pathlib import Path
 RIG = Path(__file__).resolve().parent.parent
 SCRIPT = RIG / "provisioning" / "agent-build.sh"
 EBPF_TOOLCHAIN = "nightly-2026-01-01"
-BUILD_INFO_KEYS = ["agent_bin", "source", "built_at", "build_seconds", "profile", "ort", "offline", "rustc"]
+BUILD_INFO_KEYS = ["agent_bin", "cli_bin", "source", "built_at", "build_seconds", "profile", "ort", "offline", "rustc"]
 
 FAKE_TOOLS = {
     "cargo": r'''#!/usr/bin/env bash
 printf 'args=%s\nRUSTFLAGS=%s\nCARGO_HOME=%s\n' "$*" "${RUSTFLAGS:-}" "${CARGO_HOME:-}" >> "$FAKE_LOG/cargo.log"
 profile=debug
 for arg in "$@"; do [ "$arg" = --release ] && profile=release; done
-bin=${CARGO_TARGET_DIR:-$PWD/target}/$profile/agent
-mkdir -p "$(dirname "$bin")"
-printf '#!/usr/bin/env bash\nprintf "\\033[32m%%s\\033[0m\\n" "$FAKE_STATUS"\n' > "$bin"
-chmod +x "$bin"
+dir=${CARGO_TARGET_DIR:-$PWD/target}/$profile
+mkdir -p "$dir"
+for b in agent cli; do
+  printf '#!/usr/bin/env bash\nprintf "\\033[32m%%s\\033[0m\\n" "$FAKE_STATUS"\n' > "$dir/$b"
+  chmod +x "$dir/$b"
+done
 echo "   Compiling agent"
 ''',
     "rustup": f'''#!/usr/bin/env bash
@@ -129,7 +131,7 @@ class DefaultBuild(FakeGuest):
     def test_builds_release_with_prebuilt_runtime_when_the_guest_can_link_it(self) -> None:
         result = self.run_build()
         self.assert_built(result)
-        self.assertIn("args=build --release -p agent\n", self.log("cargo.log"))
+        self.assertIn("args=build --release -p agent -p cli\n", self.log("cargo.log"))
         self.assertEqual(self.log("ort-compat.log"), "--check\n")
         self.assertIn("prebuilt (pyke, ort-sys download-binaries)", result.stdout)
         self.assertIn("== cargo build (release, all jobs) ==", result.stdout)
@@ -139,6 +141,7 @@ class DefaultBuild(FakeGuest):
         info = self.build_info()
         self.assertEqual(list(info), BUILD_INFO_KEYS)
         self.assertEqual(info["agent_bin"], str(self.src / "target" / "release" / "agent"))
+        self.assertEqual(info["cli_bin"], str(self.src / "target" / "release" / "cli"))
         self.assertEqual(info["source"], "agent 1a2b3c4")
         self.assertRegex(info["built_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertRegex(info["build_seconds"], r"^\d+$")
@@ -173,7 +176,7 @@ class DefaultBuild(FakeGuest):
 
     def test_debug_builds_without_release(self) -> None:
         self.assert_built(self.run_build("--debug"))
-        self.assertIn("args=build -p agent\n", self.log("cargo.log"))
+        self.assertIn("args=build -p agent -p cli\n", self.log("cargo.log"))
         info = self.build_info()
         self.assertEqual(info["profile"], "debug")
         self.assertEqual(info["agent_bin"], str(self.src / "target" / "debug" / "agent"))
@@ -223,7 +226,7 @@ class StaticRuntime(FakeGuest):
         result = self.run_build("--ort", "static")
         self.assert_built(result)
         cargo = self.log("cargo.log")
-        self.assertIn("args=build --release -p agent --no-default-features --features test-key\n", cargo)
+        self.assertIn("args=build --release -p agent -p cli --no-default-features --features test-key\n", cargo)
         self.assertIn(f"RUSTFLAGS=-L {self.ort_lib} -l static=onnxruntime_session\n", cargo)
         self.assertIn(f"static from source: ORT_LIB_LOCATION={self.ort_lib}", result.stdout)
         self.assertIn("== cargo build (release --no-default-features --features test-key, all jobs) ==",

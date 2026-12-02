@@ -214,11 +214,15 @@ build_agent() {
   if [ "$PROFILE" = debug ]; then profile_flag=(); fi
   say "cargo build ($PROFILE${FEATURES[*]:+ ${FEATURES[*]}}, ${CARGO_BUILD_JOBS:-all} jobs)"
   start=$(date +%s)
-  (cd "$SRC" && cargo build "${profile_flag[@]}" -p agent "${FEATURES[@]}") 2>&1 | tee "$STATE/build.log" \
+  # The `cli` binary ships beside the agent: a lab guest runs `cli enroll` to self-enrol against
+  # the lab console (the production bootstrap path), so it is built in the same pass as the agent.
+  (cd "$SRC" && cargo build "${profile_flag[@]}" -p agent -p cli "${FEATURES[@]}") 2>&1 | tee "$STATE/build.log" \
     || die "cargo build failed (see $STATE/build.log)"
   BUILD_SECONDS=$(( $(date +%s) - start ))
   AGENT_BIN=${CARGO_TARGET_DIR:-$SRC/target}/$PROFILE/agent
   [ -x "$AGENT_BIN" ] || die "no binary at $AGENT_BIN"
+  CLI_BIN=${CARGO_TARGET_DIR:-$SRC/target}/$PROFILE/cli
+  [ -x "$CLI_BIN" ] || die "no binary at $CLI_BIN"
 }
 
 # The agent refuses to start without a config; a lab guest uses the template.
@@ -242,6 +246,7 @@ verify_probes() {
 write_build_info() {
   cat > "$STATE/build-info" <<INFO
 agent_bin=$AGENT_BIN
+cli_bin=$CLI_BIN
 source=${SYNTHAEA_SOURCE:-unknown (set by rig.py)}
 built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 build_seconds=$BUILD_SECONDS
