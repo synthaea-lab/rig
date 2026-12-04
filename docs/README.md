@@ -22,6 +22,7 @@ rig's *root*:
 | [`rules`](https://github.com/synthaea-lab/rules) | Sigma and YARA content the agent loads | Gives it to each scenario's agent as its content directory |
 | [`scenarios`](https://github.com/synthaea-lab/scenarios) | Benign attack simulations, each with a `.yaml` sidecar listing its expected detections | Runs the scripts and judges the alerts against the sidecars, which it never edits |
 | [`server`](https://github.com/synthaea-lab/server) | The control plane (optional) | Syncs it when present; runs its console on the host for `run --console` ([lab-console.md](lab-console.md)) |
+| [`ml`](https://github.com/synthaea-lab/ml) | The ML models and their training (optional) | Syncs `registry/` to Linux guests and copies the models into the agent's model root before a run |
 | `rig` | This repository | Drives everything from the host |
 
 The agent's own unit and integration tests run on a build machine. What they cannot show is

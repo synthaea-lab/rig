@@ -43,8 +43,8 @@ by side. There are no snapshots: to roll back, `vagrant destroy -f` and `up` aga
 ## What the Vagrantfile does
 
 - **Synced folders.** Linux guests get each checkout of the rig's root one way under
-  `/synthaea`: `agent/`, `rules/`, `scenarios/`, `server/` when present, and the rig itself
-  at `/synthaea/rig`, by rsync on `up` and on `vagrant rsync <machine>` (`rig.py build` and
+  `/synthaea`: `agent/`, `rules/`, `scenarios/`, `server/` and `ml/registry` when present, and
+  the rig itself at `/synthaea/rig`, by rsync on `up` and on `vagrant rsync <machine>` (`rig.py build` and
   `run` re-sync first). Nothing else in the root is synced. Excluded: `.git`, build output
   (`agent/target/`), a source-built `agent/onnxruntime/`, the server's `node_modules/` and
   `.next/`, and the rig's `.offline/` and `reports/`. rsync's `--delete` spares excluded
