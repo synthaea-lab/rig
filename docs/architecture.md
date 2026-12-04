@@ -47,7 +47,7 @@ flowchart LR
 - `VAGRANT_DIR`: `rig/vagrant`, the working directory of every vagrant call.
 
 `up`, `build` and `run` stop with exit code 2 when `agent`, `rules` or `scenarios` is
-missing from the root ([`need_siblings`](../rig.py)). `server` is optional.
+missing from the root ([`need_siblings`](../rig.py)). `server` and `ml` are optional.
 
 ### Provider choice
 

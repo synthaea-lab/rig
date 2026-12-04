@@ -35,6 +35,8 @@ SYNCED = {
   "rules" => [],
   "scenarios" => [],
   "server" => ["node_modules/", ".next/"],
+  # The models only: the rest of the ml checkout (datasets, trainers) stays on the host.
+  "ml/registry" => [],
 }.freeze
 COMMON_EXCLUDES = [".git", ".vagrant/"].freeze
 # .lab-console/ holds the lab console's CA key and secrets (tools/lab_console.py): never into a guest.

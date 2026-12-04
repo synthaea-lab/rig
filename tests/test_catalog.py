@@ -295,8 +295,11 @@ class SourceInfo(unittest.TestCase):
             root = Path(scratch)
             (root / "agent").mkdir()
             (root / "rules").mkdir()
+            (root / "ml").mkdir()
             with mock.patch.object(rig, "ROOT", root), mock.patch.object(rig, "git", side_effect=fake_git):
-                self.assertEqual(rig.source_info(), "agent 1a2b3c4, rules 1a2b3c4, rig 5d6e7f8+dirty")
+                self.assertEqual(rig.source_info(), "agent 1a2b3c4, rules 1a2b3c4, ml 1a2b3c4, rig 5d6e7f8+dirty")
+                # A Windows guest receives no ml checkout, so its report names none.
+                self.assertEqual(rig.run_source(rig.Guest("windows")), "agent 1a2b3c4, rules 1a2b3c4, rig 5d6e7f8+dirty")
 
 
 if __name__ == "__main__":
