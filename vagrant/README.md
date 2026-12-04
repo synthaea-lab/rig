@@ -67,8 +67,8 @@ by side. There are no snapshots: to roll back, `vagrant destroy -f` and `up` aga
      packages, rustup with the pinned stable and eBPF nightly toolchains, bpf-linker,
      bindgen and aya-tool. Idempotent, and the slowest step.
   4. `scenario-tools` (`../provisioning/scenario-tools.sh`, as root): what some scenarios
-     need that a stock box lacks, today `python3-venv` on Debian and Ubuntu (for
-     `benign-pip-install`). An existing machine gets it with
+     need that a stock box lacks, today `python3-venv` (for `benign-pip-install`) and `at`
+     (for `at-job`) on Debian and Ubuntu. An existing machine gets it with
      `vagrant provision <machine> --provision-with scenario-tools`.
   5. `ort-compat` (`../provisioning/ort-compat.sh --apply`): off unless `RIG_ORT_COMPAT=1`
      is set at the first `up`; see
