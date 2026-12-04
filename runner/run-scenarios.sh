@@ -201,6 +201,25 @@ if [ "$MODE" = list ]; then
   exit 0
 fi
 
+# --- ML models -------------------------------------------------------------------------
+# Copies each model family of the ml checkout into the agent's model root, ml/registry under
+# the state directory of its config, replacing what an earlier run or a hand copy left there.
+# Without the checkout nothing is touched and the agent reports the scorer unavailable.
+stage_models() {
+  local src=$ROOT/ml/registry state dest family
+  if [ ! -d "$src" ]; then echo "== no $src: no ML models staged"; return; fi
+  state=$(sed -n 's/^state_dir[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' /etc/synthaea/agent.toml)
+  dest=${state:-/var/lib/synthaea}/ml/registry
+  sudo install -d -m 0755 "$dest" || die_env "cannot create $dest"
+  for family in "$src"/*/; do
+    family=${family%/}
+    sudo rm -rf "${dest:?}/${family##*/}"
+    sudo cp -r "$family" "$dest/" || die_env "cannot copy $family to $dest"
+  done
+  sudo chmod -R a+rX "$dest"
+  echo "== ML models staged in $dest"
+}
+
 # --- preflight -------------------------------------------------------------------------
 check >/dev/null || { check; die "fix the catalog first"; }
 [ -f "$STATE/build-info" ] || die_env "no $STATE/build-info: build first (python rig.py build <machine>)"
@@ -212,6 +231,7 @@ CLI=$(sed -n 's/^cli_bin=//p' "$STATE/build-info")
 sudo -n true 2>/dev/null || die_env "needs passwordless sudo (the lab boxes have it)"
 # The agent's local control socket lives here; without it every run logs an IPC warning.
 sudo install -d -m 0755 /run/synthaea
+stage_models
 
 if [ ${#NAMES[@]} -eq 0 ]; then
   for n in "${ORDER[@]}"; do [ "$(catalog_get "$n" set)" = default ] && NAMES+=("$n"); done

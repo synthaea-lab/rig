@@ -329,17 +329,24 @@ def git(path: Path, *args: str) -> str | None:
     return res.stdout.strip() if res.returncode == 0 else None
 
 
-def source_info() -> str:
+def source_info(skip: tuple[str, ...] = ()) -> str:
     """What the guest builds and runs: the commit (and a dirty mark) of each checkout.
     It runs two git processes per checkout, so a command computes it once."""
     parts = []
-    for name in [*SIBLINGS, "rig"]:
+    for name in [*SIBLINGS, "ml", "rig"]:
+        if name in skip:
+            continue
         path = RIG if name == "rig" else ROOT / name
         sha = git(path, "rev-parse", "--short", "HEAD") if path.is_dir() else None
         if sha:
             dirty = "+dirty" if git(path, "status", "--porcelain", "--untracked-files=no") else ""
             parts.append(f"{name} {sha}{dirty}")
     return ", ".join(parts)
+
+
+def run_source(guest: Guest) -> str:
+    """The source line of a run: Windows guests receive no ml checkout, so none is named."""
+    return source_info(skip=("ml",)) if guest.windows else source_info()
 
 
 def sync(target: Machine) -> None:
@@ -518,16 +525,16 @@ def cmd_run(name: str, scenarios: list[str], dry_run: bool = False, console: boo
     report = report_name(name, scenarios, date.today())
     if dry_run:
         link = ConsoleLink(f"https://<host>:{lab_console.PROXY_PORT}", GUEST_CONSOLE_CERTS[guest.os]) if console else None
-        print_dry_run(run_command(name, guest, RunPlan(source_info(), report, scenarios, link)))
+        print_dry_run(run_command(name, guest, RunPlan(run_source(guest), report, scenarios, link)))
         return 0
     sync(target)
     if not console:
-        return collect_run(name, guest, run_command(name, guest, RunPlan(source_info(), report, scenarios)))
+        return collect_run(name, guest, run_command(name, guest, RunPlan(run_source(guest), report, scenarios)))
     state = lab_console.up()
     print(lab_console.describe(state), flush=True)
     link = connect_guest(target, guest, state)
     with ConsoleGrouping(state):
-        return collect_run(name, guest, run_command(name, guest, RunPlan(source_info(), report, scenarios, link)))
+        return collect_run(name, guest, run_command(name, guest, RunPlan(run_source(guest), report, scenarios, link)))
 
 
 # Where a guest keeps the lab console's CA and its client certificate during a run.

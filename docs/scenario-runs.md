@@ -158,7 +158,14 @@ one scenario into the next. [`run_one`](../runner/run-scenarios.sh):
 Before the first scenario the runner also checks the guest (a `build-info`, an executable
 agent, `/etc/synthaea/agent.toml`, the rules checkout, passwordless `sudo`; each missing one
 exits 2), creates `/run/synthaea` for the agent's local control socket, and saves
-`agent status` to `runs/<stamp>/status.txt` for the report's verifier summary. After the
+`agent status` to `runs/<stamp>/status.txt` for the report's verifier summary.
+
+It also stages the ML models once, when the `ml` checkout is synced (`stage_models`): each
+family of `ml/registry` replaces its copy in the agent's model root, `ml/registry` under the
+`state_dir` of `/etc/synthaea/agent.toml`, so every scenario's agent loads the models of that
+checkout. Without the checkout nothing is copied or removed. A machine that was already up
+when `ml/registry` appeared needs `vagrant reload` once
+([machines.md](machines.md#synced-folders)). Linux guests only. After the
 last one it writes the run file and prints `RESULTS: <path>`.
 
 ## Run file

@@ -43,8 +43,8 @@ by side. There are no snapshots: to roll back, `vagrant destroy -f` and `up` aga
 ## What the Vagrantfile does
 
 - **Synced folders.** Linux guests get each checkout of the rig's root one way under
-  `/synthaea`: `agent/`, `rules/`, `scenarios/`, `server/` when present, and the rig itself
-  at `/synthaea/rig`, by rsync on `up` and on `vagrant rsync <machine>` (`rig.py build` and
+  `/synthaea`: `agent/`, `rules/`, `scenarios/`, `server/` and `ml/registry` when present, and
+  the rig itself at `/synthaea/rig`, by rsync on `up` and on `vagrant rsync <machine>` (`rig.py build` and
   `run` re-sync first). Nothing else in the root is synced. Excluded: `.git`, build output
   (`agent/target/`), a source-built `agent/onnxruntime/`, the server's `node_modules/` and
   `.next/`, and the rig's `.offline/` and `reports/`. rsync's `--delete` spares excluded
@@ -66,7 +66,11 @@ by side. There are no snapshots: to roll back, `vagrant destroy -f` and `up` aga
   3. `toolchain` (`agent/packaging/toolchain/<family>-toolchain.sh`, as the `vagrant` user):
      packages, rustup with the pinned stable and eBPF nightly toolchains, bpf-linker,
      bindgen and aya-tool. Idempotent, and the slowest step.
-  4. `ort-compat` (`../provisioning/ort-compat.sh --apply`): off unless `RIG_ORT_COMPAT=1`
+  4. `scenario-tools` (`../provisioning/scenario-tools.sh`, as root): what some scenarios
+     need that a stock box lacks, today `python3-venv` (for `benign-pip-install`) and `at`
+     (for `at-job`) on Debian and Ubuntu. An existing machine gets it with
+     `vagrant provision <machine> --provision-with scenario-tools`.
+  5. `ort-compat` (`../provisioning/ort-compat.sh --apply`): off unless `RIG_ORT_COMPAT=1`
      is set at the first `up`; see
      [ONNX Runtime on older distros](../README.md#onnx-runtime-on-older-distros).
 

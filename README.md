@@ -42,6 +42,7 @@ synthaea/       the rig's root (any name; RIG_ROOT overrides it)
 ├── rules/      the detection content the agent loads
 ├── scenarios/  scenario scripts and their expected detections
 ├── server/     optional: the control plane
+├── ml/         optional: the ML models staged into Linux guests
 └── rig/        this repository
 ```
 

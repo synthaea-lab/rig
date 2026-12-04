@@ -125,6 +125,7 @@ Linux guests receive each checkout one way, by rsync, on `up` and on
 | `<root>/rules` | `/synthaea/rules` | |
 | `<root>/scenarios` | `/synthaea/scenarios` | |
 | `<root>/server` (when present) | `/synthaea/server` | `node_modules/`, `.next/` |
+| `<root>/ml/registry` (when present) | `/synthaea/ml/registry` | |
 
 Nothing else in the root is synced. rsync's `--delete` spares excluded paths, so the guest's
 own `target/` and a source-built `onnxruntime/` survive every re-sync, and builds stay
