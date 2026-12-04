@@ -143,6 +143,7 @@ def define_linux_provisioners(m, spec)
     m.vm.provision "prep-#{File.basename(script, '.sh')}", type: "shell", path: "../provisioning/#{script}"
   end
   m.vm.provision "toolchain", type: "shell", path: provision_script(spec), privileged: false
+  m.vm.provision "scenario-tools", type: "shell", path: "../provisioning/scenario-tools.sh"
   # Opt-in, see the header. Also runnable on its own later:
   #   vagrant provision <machine> --provision-with ort-compat
   m.vm.provision "ort-compat", type: "shell", path: "../provisioning/ort-compat.sh",
