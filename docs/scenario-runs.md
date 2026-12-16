@@ -34,7 +34,7 @@ information with the rules the runner applies.
 | `name` | scenario stem | The runner runs `<scenarios>/scenarios/linux/<name>.sh` (Windows: `windows\<name>.ps1`); the judge reads `<name>.yaml` |
 | `set` | `default`, `opt-in`, `gap` or `benign` | `default`: safe and self-contained, part of a plain `rig.py run`. `opt-in`: needs setup the runner does not do (the note says what); runs only when named. `gap`: a sensor/rule gap the agent does not detect yet — its sidecar names the technique that should fire and its note the tracking issue — so it is a finding, not a pass or a fail, kept out of the gated default set and run only when named until the gap is closed. `benign`: ordinary, harmless activity that must raise nothing — its sidecar has an empty `expected_detections`, so any alert is reported as `unexpected`, a false-positive finding — kept out of the gated default set and run only when named (the no-false-kills corpus) |
 | `root` | `yes` or `no` | `yes` runs the script under `sudo` |
-| `needs` | space-separated | Each word is a command that must exist, `a/b` for "a or b", or `lsm:<name>` for an LSM that must be active in `/sys/kernel/security/lsm`. A missing need makes the scenario SKIP with the reason |
+| `needs` | space-separated | Each word is a command that must exist, `a/b` for "a or b", `lsm:<name>` for an LSM that must be active in `/sys/kernel/security/lsm`, or `unit:<name>` for a systemd unit that must be active (`systemctl is-active`). A missing need makes the scenario SKIP with the reason |
 | `min_kernel` | version | The oldest kernel the detection can work on; an older one makes it SKIP |
 | `agent_flags` | words | Extra `agent run` flags, word-split (for example `--enable-dns-capture`) |
 | `env` | `KEY=VALUE ...` | Extra environment for the script |
@@ -255,6 +255,15 @@ escalates a process, and the Linux agent records its response posture as one
 alerts. Neither is a detection in its own right, so they are listed apart as a follow-up and never judged, unless a sidecar expects it, in which
 case it is counted like any other technique. The follow-up list is `FOLLOW_UPS` in the
 judge.
+
+**ML signals.** The Linux agent scores each process with its T2 model and raises a non-blocking
+`ML_BEHAVIOR` alert on a high score (agent#554, on by default once `ml/registry` is staged). On a
+scenario that expects detections it is listed with the follow-ups and not judged: it fires on the
+attack's processes, and sometimes on a helper of the script (`sleep`, `cat`), so no sidecar can
+state its count. On a scenario that expects nothing (the `benign` set) it is judged like any
+other alert, so a model false positive makes it UNEXPECTED. A sidecar that names `ML_BEHAVIOR`
+gets it counted. The list is `ML_SIGNALS` in the judge. The model's precision on attack
+scenarios is measured in the ml repository, not here.
 
 [`tests/judge/`](../tests/judge/) states the verdict of each case as five `key=value` lines
 ([testing.md](testing.md#fixtures)):

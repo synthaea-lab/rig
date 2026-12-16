@@ -254,6 +254,7 @@ missing_need() {   # prints the first unmet need of a scenario, if any
   for need in $(catalog_get "$n" needs); do
     case $need in
       lsm:*) grep -qw "${need#lsm:}" /sys/kernel/security/lsm 2>/dev/null || { echo "LSM ${need#lsm:} not active (lsm=$(cat /sys/kernel/security/lsm 2>/dev/null))"; return; } ;;
+      unit:*) systemctl is-active --quiet "${need#unit:}" 2>/dev/null || { echo "systemd unit ${need#unit:} not active"; return; } ;;
       *) ok=0; for alt in ${need//\// }; do
            # sbin is not on every guest user's PATH (Debian under vagrant): capsh, setcap and
            # the firewall tools live there.
