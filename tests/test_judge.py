@@ -119,6 +119,21 @@ class Bounds(unittest.TestCase):
         self.assertEqual((verdict.status, verdict.unexpected), (PASS, ()))
         self.assertEqual(verdict.follow_ups, (("RESPONSE-POLICY", 1),))
 
+    def test_ml_behavior_on_a_scenario_that_expects_detections_is_listed_apart(self) -> None:
+        verdict = self.judge("T1059", "T1059", "T1486", "ML_BEHAVIOR", "ML_BEHAVIOR")
+        self.assertEqual((verdict.status, verdict.unexpected), (PASS, ()))
+        self.assertEqual(verdict.follow_ups, (("ML_BEHAVIOR", 2),))
+
+    def test_ml_behavior_on_a_benign_scenario_is_unexpected(self) -> None:
+        verdict = judge_alerts(alerts("ML_BEHAVIOR", "RESPONSE-POLICY"), (), 0)
+        self.assertEqual(verdict.status, UNEXPECTED)
+        self.assertEqual((verdict.unexpected, verdict.follow_ups), ((("ML_BEHAVIOR", 1),), (("RESPONSE-POLICY", 1),)))
+
+    def test_ml_behavior_the_sidecar_expects_is_judged(self) -> None:
+        expected = sidecar_expectations("expected_detections:\n  - technique: ML_BEHAVIOR\n    min_count: 2\n")
+        verdict = judge_alerts(alerts("ML_BEHAVIOR"), expected, 0)
+        self.assertEqual((verdict.status, verdict.follow_ups), (FAIL, ()))
+
     def test_a_follow_up_the_sidecar_expects_is_judged(self) -> None:
         expected = sidecar_expectations("expected_detections:\n  - technique: RESPONSE-ESCALATE\n")
         verdict = judge_alerts(alerts("RESPONSE-ESCALATE", "RESPONSE-ESCALATE"), expected, 0)

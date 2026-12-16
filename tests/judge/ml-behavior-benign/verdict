@@ -1,0 +1,8 @@
+# the ML score on a scenario that expects nothing is a false positive
+# sidecar: no-detections.yaml
+# rc: 0
+status=UNEXPECTED
+fired=
+unexpected=ML_BEHAVIOR ×1
+follow_ups=
+detail=

@@ -256,6 +256,15 @@ alerts. Neither is a detection in its own right, so they are listed apart as a f
 case it is counted like any other technique. The follow-up list is `FOLLOW_UPS` in the
 judge.
 
+**ML signals.** The Linux agent scores each process with its T2 model and raises a non-blocking
+`ML_BEHAVIOR` alert on a high score (agent#554, on by default once `ml/registry` is staged). On a
+scenario that expects detections it is listed with the follow-ups and not judged: it fires on the
+attack's processes, and sometimes on a helper of the script (`sleep`, `cat`), so no sidecar can
+state its count. On a scenario that expects nothing (the `benign` set) it is judged like any
+other alert, so a model false positive makes it UNEXPECTED. A sidecar that names `ML_BEHAVIOR`
+gets it counted. The list is `ML_SIGNALS` in the judge. The model's precision on attack
+scenarios is measured in the ml repository, not here.
+
 [`tests/judge/`](../tests/judge/) states the verdict of each case as five `key=value` lines
 ([testing.md](testing.md#fixtures)):
 

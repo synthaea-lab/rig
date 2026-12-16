@@ -13,8 +13,11 @@ The verdicts are README.md's results table, applied in this order (docs/scenario
 
 Follow-ups (FOLLOW_UPS: the escalation record the agent adds on top of detections, and the
 response posture it records at start) are listed apart and never judged, unless the scenario
-expects them. Both runners' results go through this module, on the host, so a Linux and a
-Windows verdict cannot mean different things.
+expects them. The ML signals (ML_SIGNALS: the agent's non-blocking `ML_BEHAVIOR` score) are
+listed with them on a scenario that expects detections, and judged like any technique on one
+that expects none: a benign scenario must raise nothing, the model included. Both runners'
+results go through this module, on the host, so a Linux and a Windows verdict cannot mean
+different things.
 """
 
 from __future__ import annotations
@@ -38,6 +41,11 @@ FAILING = frozenset({FAIL, ERROR})
 # RESPONSE-ESCALATE: the escalation record the agent adds on top of detections.
 # RESPONSE-POLICY: the response posture the Linux agent records once at every start (agent#460).
 FOLLOW_UPS = frozenset({"RESPONSE-ESCALATE", "RESPONSE-POLICY"})
+# ML_BEHAVIOR: the T2 model's non-blocking anomaly score on a process (agent#554, on by default on
+# Linux). On an attack scenario it fires on the attack's own processes, or on a helper of the
+# script, and no sidecar can state how many: listed apart there. On a benign scenario it is a
+# false positive like any other alert.
+ML_SIGNALS = frozenset({"ML_BEHAVIOR"})
 
 # Every `"technique":"..."` in an alert line counts, as the runners always counted them.
 TECHNIQUE_FIELD = re.compile(r'"technique"\s*:\s*"([^"]*)"')
@@ -104,8 +112,9 @@ def judge_alerts(alerts: Iterable[str], expectations: Sequence[Expectation], scr
                       if (problem := count_problem(expected, raised[expected.technique])) is not None]
     expected_techniques = {expected.technique for expected in expectations}
     others = sorted((technique, count) for technique, count in raised.items() if technique not in expected_techniques)
-    follow_ups = tuple(other for other in others if other[0] in FOLLOW_UPS)
-    unexpected = tuple(other for other in others if other[0] not in FOLLOW_UPS)
+    listed_apart = FOLLOW_UPS | ML_SIGNALS if expectations else FOLLOW_UPS
+    follow_ups = tuple(other for other in others if other[0] in listed_apart)
+    unexpected = tuple(other for other in others if other[0] not in listed_apart)
     exit_reason = [f"script exited {script_exit}"] if script_exit != 0 else []
     return Verdict(verdict_status(bool(count_problems), script_exit, bool(unexpected)), tuple(expectations),
                    fired, unexpected, follow_ups, (*count_problems, *exit_reason))
